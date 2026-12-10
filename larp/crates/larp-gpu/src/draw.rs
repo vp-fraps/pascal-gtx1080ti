@@ -487,6 +487,11 @@ pub(crate) struct State {
     /// slot that reads zeros for null constant views
     /// ([`State::null_constants`]).
     list_views: crate::host::FastMap<(usize, usize), u32>,
+    /// The single slot [`State::view_entry`] made for a record, by the
+    /// title heap, the record's words and the entry's class: a record named
+    /// again in the same list reuses it (`crate::livetune::byte_views_on`;
+    /// taken from VODKA 0.5.0, `byte_views`).
+    byte_views: crate::host::FastMap<(usize, [u32; 8], ResourceType), u32>,
     /// The list ran and its dynamic slots were given back.
     tables_gone: bool,
     /// The blocks the list handed out to the title (`list.rs`,
@@ -867,6 +872,7 @@ impl State {
         crate::host::Reuse::reuse(&mut self.persistent);
         self.singles.1.clear();
         self.list_views.clear();
+        self.byte_views.clear();
         self.tables_gone = true;
     }
 }
@@ -2469,6 +2475,7 @@ impl State {
             lent,
             singles,
             list_views,
+            byte_views,
             tables_gone,
             upload_blocks,
             part,
@@ -2541,6 +2548,7 @@ impl State {
         singles.0 = 0;
         singles.1.reuse();
         list_views.reuse();
+        byte_views.reuse();
         *tables_gone = false;
         upload_blocks.reuse();
         *part = 0;
@@ -6837,6 +6845,19 @@ impl State {
         handle: u64,
         kind: ResourceType,
     ) -> Option<u32> {
+        // The same record again in this list: its slot, made then and held
+        // until the list has run, is used again; the view's memory is made
+        // readable for this use as before. (VODKA skips that too; kept here:
+        // a buffer view's copy may need its refresh again.)
+        let key = crate::livetune::byte_views_on().then(|| (heap_key, crate::descriptor::read_record::<8>(handle), kind));
+        if let Some(key) = &key
+            && let Some(&index) = self.byte_views.get(key)
+        {
+            if let Some(view) = crate::descriptor::view(handle) {
+                readable(list, kind, &view, None);
+            }
+            return Some(index);
+        }
         let Some(view) = crate::descriptor::view(handle) else {
             return Some(host.title_null());
         };
@@ -6846,6 +6867,9 @@ impl State {
         }
         readable(list, kind, &view, None);
         crate::tablefill::add(crate::tablefill::N::ByteViews, 1);
+        if let Some(key) = key {
+            self.byte_views.insert(key, index);
+        }
         Some(index)
     }
 
