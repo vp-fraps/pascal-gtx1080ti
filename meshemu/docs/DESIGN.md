@@ -265,6 +265,42 @@ Live A/B in one game session, switched at run time with `meshemu\nocorner.txt`, 
 (about 3x the vertex invocations, with the primitive-side loads on top) cost more in the draw than it
 saved. v7 stays.
 
+### Lighter corner shaders (`meshemu-conv lite`, 2026-12-10)
+
+The corner VS came back as ABI v11 for titles whose frames are thousands of small mesh draws (`corner.txt`,
+`conv/src/ir.rs`): there the compute pass and its barriers per draw cost more than the extra vertex work.
+Its plain form holds the mesh shader's body twice, whole, and leaves to the driver what each copy does not
+need. `meshemu-conv lite <dump> <cache> [--set <name>] [--lite <list>]` (`conv/src/lite.rs`) makes a set of
+lighter ones in `cache\<name>\`, beside the plain ones, which it only reads:
+
+| in the list | what it does | on by default |
+|---|---|---|
+| `slice` | each copy keeps only what its own result depends on, branches included (the first: EmitIndices and SetMeshOutputCounts; the second: the vertex outputs) | yes |
+| `share` | what the first copy computed and no thread computes differently (the meshlet's header: handles, loads, integer math) is not computed again by the second; no floating-point operation moves | yes |
+| `depth` | a pair without a pixel shader stores zero in every output that is not a system value | yes |
+| `ps` | a pair with a pixel shader stores zero in the output components that shader never loads | no |
+
+The draw does not change (same vertices a group, same signature), so the emulator's indirect corner draws
+do not either. Every lighter shader goes through the validator, then through `lite::check`: both shaders,
+as the validator left them, are run on the same made-up resource contents for 768 corners (integer math
+exact, so that counts and indices decode; every floating-point operation an opaque function of its
+operands, so that a multiply-add taken apart or two terms swapped is a difference) and every output that
+is read must come out bit for bit the same. A shader that fails either gets `<pair>.cv11.no` in the set and
+the pair keeps the plain one.
+
+The proxy takes a pair's shader from the set named in `meshemu\corner-set.txt` (or `MESHEMU_CORNER_SET`)
+when the set has it, and the plain one otherwise, also when the driver refuses the set's. No file: as
+before. Only the driver's own shader cache sees the difference (each corner pipeline of a pair the set
+has is compiled once more); the emulator's pipeline and translation caches do not hold corner pipelines.
+`ps` (and `depth` to a lesser degree) gives one mesh shader different vertex shaders in different passes:
+the values are the same by the check above, but a pass that tests depth for equality with what another
+pass wrote relies on the driver compiling the same position math the same way in both. Not seen to fail,
+not shown either: its own set, compared on screenshots.
+
+`meshemu.log` also says what the corner draws cost besides their vertices ("corner draws, per draw"):
+pipelines put in place, the groups of the direct draws, and how many indirect draws differ from the one
+before only by their record.
+
 ## ABI v6 (in the source tree, not installed: slower and flickers in-game, see the end of this section)
 
 v3-v5 recorded `barrier, cs, barrier, draw` per emulated draw (~200 pipeline drains a frame; compute never
