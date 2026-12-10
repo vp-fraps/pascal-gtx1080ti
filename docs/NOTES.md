@@ -134,6 +134,28 @@ Même vue à 0.5 (`upscaler_mode = performance`, rendu 960x544), processeur à 1
 - Aucun gain d'img/s : les réglages de placement et d'attente des fils ne déplacent pas le plafond, même quand la carte n'est qu'à 90 %. Les trois ensemble donnent le meilleur minimum (20,0), sur un seul essai.
 - Natif → 0.5 : 13,8 → 20,3 img/s (+47 %) sur cette carte : la résolution reste le premier levier, loin devant le reste.
 
+### 3e campagne : couper des programmes de dessin (10/12, « balanced » 0.58)
+
+But : gagner des img/s à une résolution correcte en coupant ce qui dessine des objets. `outils\campagne.ps1 -Coupes 30` avec `LARP_CARD_TIMES=300` : classe les programmes par temps de carte, puis coupe les 30 plus lourds un par un pendant que le jeu tourne (`skip=` d'`ambient-live.txt`), 3 lignes fps par coupe, une référence tous les 4 essais. Avec `LARP_CARD_TIMES`, la référence tombe à 16,2–16,7 img/s (contre ~19,7 sans) : ne comparer qu'à l'intérieur de l'essai.
+
+- Temps de carte : 55–57 ms par image ; le programme pixel le plus lourd (`2af15279e972b948`) pèse 3,6 ms, le 2e 1,9 ms, tous les autres moins de 1,1 ms.
+- `2af15279e972b948` = carrosserie des voitures : +5,7 % coupé (17,3 contre 16,4), mais il ne reste que roues et châssis.
+- `19acd330dacc8f32` : +4,7 % en direct, rien de visible en direct. Les 28 autres : de -2,3 à +3,7 %, +0,6 % en moyenne (le bruit d'une mesure de 15 s est de ±2 %). Les 30 ensemble pèsent 25 ms au classement.
+- **Le piège du direct, confirmé** : 8 coupes « sans effet visible » ensemble donnaient +11 % en direct, image inchangée. Posées dès le lancement (clé `skip=` d'une config) : **écran noir** (22,4 img/s) ; `7c649c422f6208e4` (vertex `7affbd5bbaa830f3`, 1 bande par image) est une passe plein écran indispensable. Sans elle, les 7 autres (`19acd330dacc8f32`, mesh `0a2ea81ca59d6510`, `18bbb989c875c8fb`, `a6a6702e5c2a8ba9`, `b68376181e9c8b2f`, `5bd95fdec765c0d6`, `da22b2adfd4f76d3`) : 21,4 img/s (+8 %), mais bras du personnage absents, sol du parking noir, voiture à moitié transparente. En direct, les tampons gardaient leur dernière image.
+- Conclusion : pas de coupe gratuite. Le temps est réparti sur plus d'un millier de pipelines ; ce qui pèse assez pour compter se voit.
+
+Ombres du soleil à 0.58, 60 s chacune, même vue (signature `10-2-13-6`, à ±1 près) :
+
+| Essai | img/s (min) | draws | carte |
+|---|---|---|---|
+| sans l'option | 18,8 (18,2) | 4839 | 93 % |
+| `GTX10_OMBRES=far` (2 fois) | 19,7 (18,2) / 19,9 (18,3) | 4178 / 4326 | 93 / 91 % |
+| `GTX10_OMBRES=keep=1` | 19,6 (17,9) | 3954 | 91 % |
+| `GTX10_OMBRES=all` | 19,1 (18,1) | 3832 | 92 % |
+
+- `far` : +5 % à 0.58 (+6 à 7 % en natif). `keep=1` et `all` enlèvent encore 200 à 350 draws sans rien gagner : inutile d'aller plus loin que `far`.
+- Un essai `far` de plus a chargé avec une autre vue (signature `12-7-14-4`) : 21,0 img/s, non comparable. Toujours vérifier la signature.
+
 ## larp 1.3.0 et 1.3.1-rc.3 : ce que le pack y gagnerait (lu le 10/12, rien de mesuré)
 
 Le pack est bâti sur larp 1.2.6-rc.1 (commit amont `6e1c82a2`). Depuis : 87 commits jusqu'à `v1.3.1-rc.3` (9/12, encore en test). Ce qui touche un joueur du pack :
