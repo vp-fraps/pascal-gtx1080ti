@@ -100,6 +100,27 @@ Leur patch fusionné au nôtre (dépôt local, branches « gtx10 », « darner �
 - **Saccades** : nos gels venaient de meshemu, qui compilait sur le thread de rendu les pipelines dont la conversion (en arrière-plan) arrivait en cours de jeu : 60 à 875 ms chacun, souvent plusieurs dans la même image. Ils sont maintenant compilés par un thread à part (`BuildLater` dans `proxy.cpp`) ; le draw attend sa conversion comme avant. Premier essai : 169 compilations tardives, toutes hors du rendu. `meshemu\sync-build.txt` remet l'ancien comportement (pour comparer).
 - Plantages de la soirée (RAM instable, BSOD le même jour) : 3 sur 12 lancements des variantes hybrides (pilote 0xc0000409, carte bloquée au chargement, tas corrompu dans larp à la création des pipelines), 0 sur 2 pour eux, 0 sur 2 pour le pack, 1 sur 5 pour notre build final (ci-dessus). Rien de concluant tant que la RAM n'est pas réglée ; à refaire ensuite (piste si ça reste : moins de compilations du pilote en parallèle, meshemu en ajoute une par pipeline mesh).
 
+## Réglages « non testés » du jeu : campagne du 10/12 (GTX 1080 Ti, natif)
+
+`outils\campagne.ps1` : pour chaque essai, remet la même sauvegarde, écrit les clés dans `settings.ini` (ou `config-gtx10.cmd` pour `GTX10_*` / `LARP_*`), lance le jeu, passe le sélecteur de profil, pose 30 s puis relève 60 s de lignes « fps » du log, capture l'écran, ferme. Vue : personnage immobile au chargement (parking d'une supérette, de jour). Pack v1.2, larp 1.2.6-rc.1, sortie 1920x1080, `upscaler_mode = native`, sans génération d'images.
+
+| Essai | img/s | draws | Valeur du jeu avant |
+|---|---|---|---|
+| référence (3 fois) | 13,3 / 13,8 / 14,0 | 4934 / 5016 / 4894 | |
+| `object_detail_distance = 0.5` | 14,4 | 4743 | 1 |
+| `object_detail_distance = 0.25` | 14,1 | 4871 | 1 |
+| `grass_lod = 0.25` | 14,0 | 4771 | 0.8 |
+| `small_cull_threshold = 4` | 14,0 | 4835 | 1 |
+| `tree_quality`, `reflection_quality`, `global_illumination_quality`, `water_quality`, `tessellation` = low | 14,1 | 4776 | low, low, medium, 4, low |
+| `ssro_sample_count = 1`, `directional_screen_space_shadow_quality = 0`, `world_height_shadow_quality = 0` | 14,1 | 4869 | 2, 0, 0 |
+| `shadow_grass_shadows = low`, `shadow_long_shadows = off`, `shadow_particle_shadows = off`, `imposter_quality = low` | 14,0 | 4720 | low, off, on, low |
+| `vehicle_hd_count = 1` | 14,0 | 4795 | 0 |
+| `GTX10_OMBRES=far` | 14,9 | 4208 | (caméra différente sur cet essai : à refaire) |
+
+- Les références bougent de ±0,35 img/s d'un lancement à l'autre (les véhicules garés changent à chaque chargement). **Aucun de ces réglages du jeu ne sort du bruit**, et le nombre de draws ne bouge pas : le log confirme pourtant que chaque valeur est posée (« ours put in »). Plusieurs étaient déjà au plus bas dans le jeu. Piste fermée pour cette vue ; à refaire en roulant si on veut en être sûr (herbe, distance de détail).
+- `GTX10_OMBRES=far` : ~600 à 700 draws en moins, comme mesuré le 8/12, mais la caméra n'était pas celle des références sur cet essai : le chiffre d'img/s n'est pas comparable.
+- Temps de carte en natif (`LARP_CARD_TIMES=1`) : ~82 ms par image répartis sur ~1 500 sortes de travaux, le plus lourd à 2 ms : pas de programme unique à sauter. À 0.4 : ~53 ms, dont ~19 ms « between lists » (la carte attend les soumissions) : c'est là que des réglages côté processeur (`LARP_CORES=title` sur 14 cœurs et plus, `LARP_REFLEX_SLEEP=0`, `LARP_WAIT_SPIN_US=50`) pourraient compter. Non mesurés.
+
 ## Lossless Scaling (génération d'images sur une 2e carte)
 
 Profil qui marche : LSFG 3, adaptatif 30, flow scale 100, capture DXGI, génération sur la 2e carte. À 15–22 img/s de base, les mouvements rapides de caméra déforment (il faut 30–40 vraies images/s pour bien faire). Essais possibles : Queue target 1, ou X2 fixe.
