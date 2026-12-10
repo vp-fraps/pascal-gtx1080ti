@@ -38,6 +38,7 @@ Tout a été mesuré sur une GTX 1080 8 Go, larp 1.2.3, sortie 1920x1080, rendu 
 - **Blocs sur l'eau par intermittence** : programmes 64 voies sur des vagues de 32 voies dans le traducteur ; VIctory-Hydra corrige ça (`VICTORY_LOOPS_WAVE`), pas encore porté.
 - Transitoire ~1 s sombre + points lumineux après une désocclusion (accumulation du jeu).
 - Compresseurs de textures BC1/BC3 (`CS_CompressBC1Mip0`, `CS_CompressBC3Mip0`) refusés par le compilateur NVIDIA en 1.2.3.
+- **Son qui crépite quand beaucoup de sons partent d'un coup** (10/12, voiture dans une série de barrières en plastique ; processeur à beaucoup de cœurs, mais lents un par un) : larp décode tous les sons XMA sur **un seul fil** (« larp XMA decoder », `larp-hle/src/modules/audio.rs`, `wake_decoder`) ; une rafale de nouvelles voix le déborde et la sortie manque d'échantillons. Rien ne change côté son entre les packs v1.1 et v1.2. Essayé : `LARP_AUDIO_LOCK=1` (mémoire du son tenue en RAM, 251 Mo) : un peu mieux peut-être, pas réglé ; casque passé de 44,1 à 48 kHz (le jeu sort en 48 kHz). **Laissé à larp**, où des propositions sont en cours (non intégrées au 10/12) : [#2458](https://github.com/larpcity/larp/pull/2458) (décodage XMA sur 2 fils pour les scènes chargées), [#4649](https://github.com/larpcity/larp/pull/4649) (décodeur XMA AVX2), [#2022](https://github.com/larpcity/larp/pull/2022) (fils du son en classe « Pro Audio »). À reprendre quand l'une d'elles arrive dans une version de larp.
 
 ## Plantages vus
 
