@@ -12,3 +12,20 @@ c:\users\[?]*
 
 *@dx.op.*
 
+
+# larp amont : exemples des tests et de ziplogs.rs, serveurs radicle publics
+*@rosa.radicle.network
+*@radicle.liw.fi
+*@bravo.seed.edwardh.dev
+C:\Users\Alice
+C:\Users\Bob
+C:\Users\Example
+C:\Users\Jane
+C:\Users\a;b
+c:\users\[[]jane]
+/home/alice
+/home/Example
+C:\Users\<user>:
+D:\uSeRs\<user>
+D:\uSeRs\Example
+C:\Users\Smith,Jane

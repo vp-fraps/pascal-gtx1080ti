@@ -1,5 +1,5 @@
-GTX10 pack for larp 1.2.3 - NVIDIA GTX 10 cards (Pascal)
-=======================================================
+GTX10 pack for larp - NVIDIA GTX 10 cards (Pascal)
+=================================================
 (Francais : LISEZ-MOI-GTX10.txt)
 
 Cards
@@ -9,7 +9,7 @@ Cards
   (the game uses about 5 GB of video memory).
 
 Install (step-by-step guide: GUIDE.en.md on the pack's page)
-1. Download larp-v1.2.3-windows-FULL.zip from https://github.com/gamingwithhomie/larp/releases/tag/v1.2.3
+1. Download the larp-v...-windows-FULL.zip of the larp version named in the pack release (link inside)
    and extract it to C:\ (it already holds a Larp folder -> C:\Larp). An SSD preferably (tests were done
    on an SSD); another drive works too (D:\Larp...: use its letter instead of C: from then on).
 2. Extract this zip INTO C:\Larp (replace files: bin\larp.exe and bin\shader-replace are replaced).
@@ -18,7 +18,8 @@ Install (step-by-step guide: GUIDE.en.md on the pack's page)
    - the game folder (the one with game_scarlett_master.exe): open it in File Explorer and drag it
      into the black window, then press Enter. The game must be original, not modified by AMRIATO
      (its launcher changes the exe and leaves the original as .stock): otherwise larp refuses it;
-   - the keyboard: A = AZERTY, Q = QWERTY.
+   - the keyboard: A = AZERTY, Q = QWERTY;
+   - the controls: K = keyboard and mouse, G = gamepad (its buttons on screen).
    Answers are kept in config-gtx10.cmd (delete it to be asked again).
 
 First launch
@@ -28,7 +29,8 @@ First launch
   GTX10_THREADS_MENU=2 in config-gtx10.cmd and run again (what is compiled is kept).
 - Hitches of a few seconds in game go away once the scenery has been seen once.
 - No game files are shipped or modified.
-- PlayStation pad: add SDL3.dll (SDL 3) to bin\. Xbox pad: nothing to do.
+- Gamepad: GTX10_MANETTE=1 in config-gtx10.cmd (add the line if missing) = the pad's buttons on
+  screen. PlayStation pad: add SDL3.dll (SDL 3) to bin\. Xbox pad: nothing else to do.
 
 In game
 - F10: larp menu (graphics, render scale, language, controls). After F10, press F6 to give the mouse
@@ -38,6 +40,8 @@ In game
 - To quit: close the game window.
 
 Expected on a GTX 1080: 15-22 fps at render scale 0.4 (768x432 upscaled to 1920x1080 with FSR 3.1).
+Option: the line set "GTX10_OMBRES=far" in config-gtx10.cmd gives ~3 % more fps (distant sun shadows lose
+the mesh objects).
 Requirements: Windows 10/11 64-bit, recent NVIDIA driver (tested: 581.80), CPU with AVX2 (d3d12.dll),
 tested with 32 GB of RAM, about 8 GB free on the drive (the pipelines grow as you play).
 

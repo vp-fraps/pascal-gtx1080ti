@@ -8,7 +8,11 @@ Tout a été mesuré sur une GTX 1080 8 Go, larp 1.2.3, sortie 1920x1080, rendu 
 - Les img/s suivent le **nombre de draws**, pas les pixels : ~20 % seulement du temps dépend de la résolution interne. Échelle 0.333 : +3 % (feuillage en blocs) ; 0.5 : −8 %.
 - L'émulation des mesh shaders (d3d12.dll) prend 1/3 à 40 % du temps GPU. `meshemu\wave-reads-all.txt` fait passer ~950 paires de la voie lente (compute + barrière + draw) à la voie « corner » (un draw) : +23 % chez Jason. `bin\meshemu-corner-maj.ps1` (lancé par le lanceur) convertit les paires vues aux parties précédentes.
 - Réglages F10 « bas » : chacun ±1–7 %. Ensemble : ~+4 %.
-- Le zip larp 1.2.3 FULL livre l'Agility SDK 1.620 (`bin\D3D12\D3D12Core.dll`). Avec lui, sur une GTX 1080 + meshemu, le jeu plante ~5 s après l'entrée en jeu : « a host command list did not close (0x80004005) ». Avec la couche de debug D3D12, plus de plantage (elle masque le problème). Le lanceur met `LARP_AGILITY=0` (runtime D3D12 de Windows), comme une installation sans `bin\D3D12`. Écartés en cherchant : langue, sauvegarde, réglages, caches, `msvcp140/vcruntime140` du zip, exe et d3d12.dll.
+- Le zip larp 1.2.3 FULL livre l'Agility SDK 1.620 (`bin\D3D12\D3D12Core.dll`). Avec lui, sur une GTX 1080 + meshemu, le jeu plante ~5 s après l'entrée en jeu : « a host command list did not close (0x80004005) ». Avec la couche de debug D3D12, plus de plantage (elle masque le problème). Le lanceur v1.0 mettait `LARP_AGILITY=0` (runtime D3D12 de Windows), comme une installation sans `bin\D3D12`. Écartés en cherchant : langue, sauvegarde, réglages, caches, `msvcp140/vcruntime140` du zip, exe et d3d12.dll.
+  - Retour des joueurs (issues #1, #2, #3, #5) : sous **Windows 10**, le runtime de Windows n'a pas les barrières « enhanced » (SDK 602, ou 4 sur un vieux Windows 10) → larp ne crée aucun périphérique, le jeu ne démarre pas. Avec l'Agility SDK, ils retombent sur le plantage ; la couche de debug le masque (22 à 30 img/s sur 1080 Ti).
+  - Cause (trouvée le 8/12, pack v1.1) : meshemu. Avec l'Agility SDK 1.620, chaque command list reçoit sa propre vtable, sur le tas, remplie pour le GPU : DispatchMesh y pointe vers un bout de code « non supporté » qui fait échouer le `Close` (E_FAIL) sur une carte sans mesh shaders. meshemu accrochait ses hooks vtable par vtable, avec 8 places : au-delà de 8 listes, les suivantes n'étaient plus accrochées et leurs DispatchMesh partaient tels quels. La couche de debug et DRED enveloppent les listes (une seule vtable), d'où le masquage. Correctif (`meshemu/proxy/proxy.cpp`, `HookSlot`/`OrigFor`) : une vtable est rangée par « sorte » (QueryInterface et GetType, slots 0 et 8) et par original ; une vtable de même sorte est accrochée sans nouvelle place, et son original est celui de sa sorte. Vérifié : 6 min en jeu avec l'Agility 1.620, sans couche de debug, plus de 7 millions de draws émulés.
+  - Fausse piste : les barrières `SyncAfter = NONE` corrigées dans larp 1.2.5 (#2389) ne changeaient rien à ce plantage. Pour retrouver une liste refusée : build `diagnostics` + `LARP_GTX10_NOTES=1`, le log liste ses commandes et le module de son DispatchMesh (`D3D12Core.dll` = liste non accrochée).
+- larp 1.2.6 arrête le jeu (code 78) sur une carte sans `SV_Barycentrics`. Le patch continue quand meshemu est chargé, comme en 1.2.3. En pratique aucun pipeline n'est refusé (0 dans 41 logs) : meshemu-conv retire les barycentriques des pixel shaders qui vont avec un mesh shader (`remove_barycentrics` : entrées interpolées par la carte, barycentriques au centre du triangle), la même méthode que le repli de darner-nomesh-patch.
 - `LARP_PRELOAD_THREADS` au-delà de 2 : le pilote (nvwgf2umx.dll) plantait parfois en compilant (4 et 12 testés en jeu, sur un PC dont la RAM était instable à ce moment-là). Le premier lancement à 2 threads prend ~2 h 20 (~430 pipelines/min sur un Ryzen 7 3700X). D'où `LARP_PRELOAD_THREADS_MENU` (ajouté par le patch) : `GTX10_THREADS_MENU` threads (6) pendant l'attente au menu, 2 en jeu.
 - Chaque changement F10 marqué « (reset) » recrée les cibles de rendu : la VRAM monte (5,2 → 7,3 Go après ~20) puis 3 img/s. Relancer après une dizaine de changements.
 
@@ -25,17 +29,177 @@ Tout a été mesuré sur une GTX 1080 8 Go, larp 1.2.3, sortie 1920x1080, rendu 
 ## Défauts connus (non corrigés)
 
 - **Parquet brillant de jour** (voile blanc granuleux) : reflet du ciel par les rayons de reflet qui ratent tous sans RT. Ni `most`, ni `ambient`, ni `raymiss`, ni `specular` n'y changent rien. Sauter au lancement `6d7fe7745ab9c6d8` (RaytraceVBuffer) + `3592426e3e9142d8` (Primary_Gather) rend le parquet mat **mais abîme l'eau** (plaques sombres bavées) : l'eau passe aussi par ces programmes. `17e736204a05a105` (PrefilterRadianceMips) : aucun effet. Piste : décider par pixel dedans/dehors dans un hook de reflets.
+- **Lumière de jour dans la maison** (toujours là avec le pack v1.1, vu le 8/12) : intérieur de jour encore faux ; à reprendre avec le parquet ci-dessus.
+- **Téléphone invisible en pleine journée** (8/12, pack v1.1) : le téléphone du personnage ne s'affiche pas de jour, s'affiche la nuit. Non étudié (piste : exposition / substitut de jour, ou un programme refusé).
+- **Arbres et palmiers sans feuilles** (issues #7 et #8, packs v1.0 et v1.1) : **voulu** : `LARP_LEAVE_OUT` du lanceur reprend le préréglage « cars » d'AMRIATO (feuillages, traces de feu et leurs ombres, brume de chaleur : 34 programmes mesh). Mesuré avec AMRIATO sur la 1080 : les arbres coûtent ~20 ms par image. Les remettre = option à mesurer (img/s contre qualité).
+- **Sol qui scintille** (issue #8, GTX 1080) : non reproduit ici.
+- **Saccades d'une demi-seconde** (issue #8, GTX 1080 + i9-11900K) : absentes selon lui avec un autre patch « sans mesh ». Cause trouvée et corrigée le 8/12 (voir le comparatif plus bas) : meshemu compilait sur le thread de rendu les pipelines dont la conversion arrivait en cours de jeu. À confirmer par lui.
 - **Points violets / bleus / verts sur la végétation aux jumelles** : présents avec tous les substituts coupés (ambient, specular, raymiss, night à 0) → rendu du jeu traduit, pas nos réglages.
 - **Blocs sur l'eau par intermittence** : programmes 64 voies sur des vagues de 32 voies dans le traducteur ; VIctory-Hydra corrige ça (`VICTORY_LOOPS_WAVE`), pas encore porté.
 - Transitoire ~1 s sombre + points lumineux après une désocclusion (accumulation du jeu).
 - Compresseurs de textures BC1/BC3 (`CS_CompressBC1Mip0`, `CS_CompressBC3Mip0`) refusés par le compilateur NVIDIA en 1.2.3.
+- **Son qui crépite quand beaucoup de sons partent d'un coup** (10/12, voiture dans une série de barrières en plastique ; processeur à beaucoup de cœurs, mais lents un par un) : larp décode tous les sons XMA sur **un seul fil** (« larp XMA decoder », `larp-hle/src/modules/audio.rs`, `wake_decoder`) ; une rafale de nouvelles voix le déborde et la sortie manque d'échantillons. Rien ne change côté son entre les packs v1.1 et v1.2. Essayé : `LARP_AUDIO_LOCK=1` (mémoire du son tenue en RAM, 251 Mo) : un peu mieux peut-être, pas réglé ; casque passé de 44,1 à 48 kHz (le jeu sort en 48 kHz). **Laissé à larp**, où des propositions sont en cours (non intégrées au 10/12) : [#2458](https://github.com/larpcity/larp/pull/2458) (décodage XMA sur 2 fils pour les scènes chargées), [#4649](https://github.com/larpcity/larp/pull/4649) (décodeur XMA AVX2), [#2022](https://github.com/larpcity/larp/pull/2022) (fils du son en classe « Pro Audio »). À reprendre quand l'une d'elles arrive dans une version de larp.
 
 ## Plantages vus
 
+- **1070 Ti, pack v1.1** (issue #4) : `DEVICE_HUNG` au premier vol de voiture du prologue ; avec `dred`, rien en 30 min (dred ralentit et peut masquer le problème). En attente du log d'un plantage sans dred.
 - `DXGI_ERROR_DEVICE_HUNG` (0x887A0006) + nvlddmkm 13/153 avec VRAM ~6,9 Go : larp ≥ 1.1.12 baisse le budget de streaming sur les cartes < 10 Go. Si ça revient : `Jouer-GTX10.cmd dred` (le log nomme la commande fautive ; −25 % d'img/s).
 - Xid 13 « TEX LAYOUT » : un shader lit une texture avec un descripteur de mauvaise dimension.
 - Sortie 1280x720 + FSR4 du jeu : division par zéro. Le pack force 1920x1080 et FSR 3.1.
 
+## À faire (lanceur)
+
+- **Choix « manette » au premier lancement** (issue #9) : **fait** (10/12). Question « Commandes » après le clavier, `GTX10_MANETTE` dans `config-gtx10.cmd` ; à 1 : `LARP_CONTROLS=pad` et `LARP_PROMPTS=auto` (boutons Xbox, ou PlayStation si une DualSense/DS4 est branchée, issue #8). Les réglages clavier (`LARP_CONTROLS_INI`, `LARP_MOUSE_CAMERA`, `LARP_KEYBOARD_DRIVING`) restent posés : essayé en jeu avec une manette Xbox (`pad` + boutons Xbox), boutons justes et manette sans défaut. Sans la ligne (anciennes configurations) : clavier comme avant. Manette PlayStation non essayée.
+
+## Comparatif avec darner-nomesh-patch (8/12)
+
+Leur patch (cgz12345/darner-nomesh-patch : émulation mesh dans larp, repli sans barycentriques) appliqué sur le même larp que le nôtre et compilé avec les mêmes options. Même sauvegarde (balcon de Jason, visée W tenue, 30 s), même lanceur (sortie 1920x1080, FSR 3.1, mêmes programmes écartés), échelle imposée aux deux, essais alternés. img/s :
+
+| Essai | Nous | Eux |
+|---|---|---|
+| 0.4, sans arbres (lanceur actuel) | 21,2 / 21,3 / 20,6 | 20,5 / 19,9 / 20,5 |
+| 0.4, rotation de caméra 20 s | 19,3 (p99 115 ms) | 17,5 (p99 260 ms) |
+| 0.4, arbres remis | 18,7 puis 19,1 | 19,0 |
+| 0.4, arbres, rotation | 15,4 (gel de 3,5 s la 1re fois) puis 17,2 (p99 86 ms) | 16,3 (p99 90 ms) |
+| 0.5 | 18,4 (19,7 l'après-midi) | 19,3 |
+| 1 (natif) | 13,3 | 13,0 |
+| 0.4, ombres lointaines sautées (`LARP_SKIP_SHADOW_MESH=far`) | option absente | 21,3 (sans arbres), 20,4 (avec) |
+| 0.4, sans leurs lots de draws | — | 9,1 |
+| VRAM | 4,7–5,3 Go | 5,4–6,2 Go |
+| Plantages | 1 sur 9 lancements (pilote, nvwgf2umx, écriture à 0x80010, au chargement) | 0 sur 11 |
+
+- Performances à égalité (±5 %) : leurs lots de 32 draws compensent l'écriture des sommets en mémoire ; sans les lots, 9 img/s.
+- Saccades : chez nous, un pipeline mesh jamais vu est converti par meshemu pendant le jeu (gel de 8 s au chargement et de 3,5 s en tournant, la 1re fois avec les arbres) ; rien de tel chez eux.
+- Image : arbres identiques une fois remis ; traînées colorées du natif dans les deux. Téléphone : bug confirmé chez nous (écran gris de jour) ; chez eux la flèche haut ouvre l'appli de scan, non vérifié.
+- Leur saut des ombres lointaines : +4 à 7 %, transposable chez nous.
+
+### Hybride : ce qu'on a gardé d'eux (8/12, soir)
+
+Leur patch fusionné au nôtre (dépôt local, branches « gtx10 », « darner », « hybride »), mesuré avec les mêmes 30 s de vue fixe + 20 s de rotation, à 0.4 :
+
+| Variante | Vue fixe | Rotation | VRAM |
+|---|---|---|---|
+| Eux | 19,3 / 20,9 | 15,6 (pic 1,4 s) / 17,8 | 5,5–5,6 Go |
+| Hybride, émulation dans larp (la leur) | 19,4 / 22,2 / 22,0 | 18,1 / 19,3 / 19,1 | 5,3 Go |
+| Hybride, meshemu (la nôtre) | 23,3 | 20,6 | 4,9 Go |
+| Pack v1.1 | 23,2 | 20,4 | 4,8 Go |
+| Hybride, meshemu + ombres lointaines sautées | 24,1 (p99 74 ms) | 21,6 | 4,8 Go |
+
+- **Émulation dans larp** : 5 % sous meshemu et 0,5 Go de VRAM en plus sur une GTX 1080, et une recompilation complète des pipelines. Gardée hors du pack (branche « hybride »). À chaque lancement de leur paquet, 61 programmes compute de `bin\shader-replace` sont refusés (« Paramètre incorrect ») : leurs `.dxil` diffèrent de ceux de notre build, avec lesquels rien n'est refusé.
+- **Repli barycentriques** : déjà fait par meshemu-conv (voir Performance) : rien à prendre.
+- **Validation** (notre larp + l'option + le nouveau d3d12.dll, cache de shaders du pack recopié : 0 pipeline à refaire, monde à 97 s comme le pack) :
+
+  | Essai | Vue fixe | Rotation | VRAM |
+  |---|---|---|---|
+  | Pack v1.1 | 22,6 (p99 112 ms) | 20,9 | 4,9 Go |
+  | Option coupée | 23,1 (p99 128 ms) | 20,9 | 5,1 Go |
+  | `far` (2 essais) | 23,5 / 23,7 (p99 90 ms) | 21,4 / 21,4 | 4,8 Go |
+
+  `far` : ~600 draws mesh d'ombre en moins par image (~930 en tournant), +2 à 5 % en vue fixe, +2 % en rotation, moins de pics. Le 5e lancement a planté au chargement dans le pilote (`nvwgf2umx.dll`, tas corrompu en créant un pipeline, 4 threads de création en même temps, aucune compilation tardive en cours) : même famille que le plantage du pack au chargement.
+- **Ombres lointaines** : prises, en option (`GTX10_OMBRES=far` → `LARP_SKIP_SHADOW_MESH=far`), coupée par défaut. Atlas du soleil à 0.4 : 768x3072, 4 cascades de 768² l'une sous l'autre ; la 3e reçoit à elle seule ~70 % des draws mesh d'ombre. `far` garde les 2 premières. Corrigé au passage : leur règle lisait aussi les tranches d'un tableau d'ombres de lampes (256x256) comme des cascades et coupait l'ombre de la 3e lampe ; chez nous seules les cellules de l'atlas comptent. Rien dans la clé du cache de shaders : pas de recompilation.
+- **Saccades** : nos gels venaient de meshemu, qui compilait sur le thread de rendu les pipelines dont la conversion (en arrière-plan) arrivait en cours de jeu : 60 à 875 ms chacun, souvent plusieurs dans la même image. Ils sont maintenant compilés par un thread à part (`BuildLater` dans `proxy.cpp`) ; le draw attend sa conversion comme avant. Premier essai : 169 compilations tardives, toutes hors du rendu. `meshemu\sync-build.txt` remet l'ancien comportement (pour comparer).
+- Plantages de la soirée (RAM instable, BSOD le même jour) : 3 sur 12 lancements des variantes hybrides (pilote 0xc0000409, carte bloquée au chargement, tas corrompu dans larp à la création des pipelines), 0 sur 2 pour eux, 0 sur 2 pour le pack, 1 sur 5 pour notre build final (ci-dessus). Rien de concluant tant que la RAM n'est pas réglée ; à refaire ensuite (piste si ça reste : moins de compilations du pilote en parallèle, meshemu en ajoute une par pipeline mesh).
+
+## Réglages « non testés » du jeu : campagne du 10/12 (natif)
+
+`outils\campagne.ps1` : pour chaque essai, remet la même sauvegarde, écrit les clés dans `settings.ini` (ou `config-gtx10.cmd` pour `GTX10_*` / `LARP_*`), lance le jeu, passe le sélecteur de profil, pose 30 s puis relève 60 s de lignes « fps » du log, capture l'écran, ferme. Vue : personnage immobile au chargement (parking d'une supérette, de jour). Pack v1.2, larp 1.2.6-rc.1, sortie 1920x1080, `upscaler_mode = native`, sans génération d'images.
+
+| Essai | img/s | draws | Valeur du jeu avant |
+|---|---|---|---|
+| référence (4 fois) | 13,3 / 13,8 / 14,0 / 14,1 | 4934 / 5016 / 4894 / 4958 | |
+| `object_detail_distance = 0.5` | 14,4 | 4743 | 1 |
+| `object_detail_distance = 0.25` | 14,1 | 4871 | 1 |
+| `grass_lod = 0.25` | 14,0 | 4771 | 0.8 |
+| `small_cull_threshold = 4` | 14,0 | 4835 | 1 |
+| `tree_quality`, `reflection_quality`, `global_illumination_quality`, `water_quality`, `tessellation` = low | 14,1 | 4776 | low, low, medium, 4, low |
+| `ssro_sample_count = 1`, `directional_screen_space_shadow_quality = 0`, `world_height_shadow_quality = 0` | 14,1 | 4869 | 2, 0, 0 |
+| `shadow_grass_shadows = low`, `shadow_long_shadows = off`, `shadow_particle_shadows = off`, `imposter_quality = low` | 14,0 | 4720 | low, off, on, low |
+| `vehicle_hd_count = 1` | 14,0 | 4795 | 0 |
+| `GTX10_OMBRES=far` (3 fois) | 14,9 / 14,7 / 14,7 | 4208 / 4143 / 4157 | |
+
+- Les références bougent de ±0,35 img/s d'un lancement à l'autre (les véhicules garés changent à chaque chargement). **Aucun de ces réglages du jeu ne sort du bruit**, et le nombre de draws ne bouge pas : le log confirme pourtant que chaque valeur est posée (« ours put in »). Plusieurs étaient déjà au plus bas dans le jeu. Piste fermée pour cette vue ; à refaire en roulant si on veut en être sûr (herbe, distance de détail).
+- **`GTX10_OMBRES=far` : +6 à 7 % en natif** (14,8 contre 13,8 en moyenne), ~800 draws en moins, très régulier d'un essai à l'autre (2 des 3 essais refaits avec la caméra des références, vérifiée par la « signature » de la capture). Plus que les +2 à 5 % mesurés à 0.4 le 8/12. Candidat pour être activé par défaut.
+- Temps de carte en natif (`LARP_CARD_TIMES=1`) : ~82 ms par image répartis sur ~1 500 sortes de travaux, le plus lourd à 2 ms : pas de programme unique à sauter. À 0.4 : ~53 ms, dont ~19 ms « between lists » (la carte attend les soumissions) : c'est là que des réglages côté processeur (`LARP_CORES=title` sur 14 cœurs et plus, `LARP_REFLEX_SLEEP=0`, `LARP_WAIT_SPIN_US=50`) pourraient compter. Mesurés ci-dessous.
+
+Même vue à 0.5 (`upscaler_mode = performance`, rendu 960x544), processeur à 14 cœurs ou plus (le log confirme chaque réglage) :
+
+| Essai | img/s | min | carte |
+|---|---|---|---|
+| référence (3 fois) | 20,3 / 20,3 / 20,4 | 18,8 / 18,7 / 19,5 | 90–91 % |
+| `LARP_CORES=title` (« a console processor is a host core ») | 20,1 | 19,6 | 88 % |
+| `LARP_REFLEX_SLEEP=0` | 20,3 | 19,2 | 90 % |
+| `LARP_WAIT_SPIN_US=50` | 20,9 | 19,5 | 90 % |
+| les trois | 20,4 | 20,0 | 89 % |
+
+- Aucun gain d'img/s : les réglages de placement et d'attente des fils ne déplacent pas le plafond, même quand la carte n'est qu'à 90 %. Les trois ensemble donnent le meilleur minimum (20,0), sur un seul essai.
+- Natif → 0.5 : 13,8 → 20,3 img/s (+47 %) sur cette carte : la résolution reste le premier levier, loin devant le reste.
+
+### 3e campagne : couper des programmes de dessin (10/12, « balanced » 0.58)
+
+But : gagner des img/s à une résolution correcte en coupant ce qui dessine des objets. `outils\campagne.ps1 -Coupes 30` avec `LARP_CARD_TIMES=300` : classe les programmes par temps de carte, puis coupe les 30 plus lourds un par un pendant que le jeu tourne (`skip=` d'`ambient-live.txt`), 3 lignes fps par coupe, une référence tous les 4 essais. Avec `LARP_CARD_TIMES`, la référence tombe à 16,2–16,7 img/s (contre ~19,7 sans) : ne comparer qu'à l'intérieur de l'essai.
+
+- Temps de carte : 55–57 ms par image ; le programme pixel le plus lourd (`2af15279e972b948`) pèse 3,6 ms, le 2e 1,9 ms, tous les autres moins de 1,1 ms.
+- `2af15279e972b948` = carrosserie des voitures : +5,7 % coupé (17,3 contre 16,4), mais il ne reste que roues et châssis.
+- `19acd330dacc8f32` : +4,7 % en direct, rien de visible en direct. Les 28 autres : de -2,3 à +3,7 %, +0,6 % en moyenne (le bruit d'une mesure de 15 s est de ±2 %). Les 30 ensemble pèsent 25 ms au classement.
+- **Le piège du direct, confirmé** : 8 coupes « sans effet visible » ensemble donnaient +11 % en direct, image inchangée. Posées dès le lancement (clé `skip=` d'une config) : **écran noir** (22,4 img/s) ; `7c649c422f6208e4` (vertex `7affbd5bbaa830f3`, 1 bande par image) est une passe plein écran indispensable. Sans elle, les 7 autres (`19acd330dacc8f32`, mesh `0a2ea81ca59d6510`, `18bbb989c875c8fb`, `a6a6702e5c2a8ba9`, `b68376181e9c8b2f`, `5bd95fdec765c0d6`, `da22b2adfd4f76d3`) : 21,4 img/s (+8 %), mais bras du personnage absents, sol du parking noir, voiture à moitié transparente. En direct, les tampons gardaient leur dernière image.
+- Conclusion : pas de coupe gratuite. Le temps est réparti sur plus d'un millier de pipelines ; ce qui pèse assez pour compter se voit.
+
+Ombres du soleil à 0.58, 60 s chacune, même vue (signature `10-2-13-6`, à ±1 près) :
+
+| Essai | img/s (min) | draws | carte |
+|---|---|---|---|
+| sans l'option | 18,8 (18,2) | 4839 | 93 % |
+| `GTX10_OMBRES=far` (2 fois) | 19,7 (18,2) / 19,9 (18,3) | 4178 / 4326 | 93 / 91 % |
+| `GTX10_OMBRES=keep=1` | 19,6 (17,9) | 3954 | 91 % |
+| `GTX10_OMBRES=all` | 19,1 (18,1) | 3832 | 92 % |
+
+- `far` : +5 % à 0.58 (+6 à 7 % en natif). `keep=1` et `all` enlèvent encore 200 à 350 draws sans rien gagner : inutile d'aller plus loin que `far`.
+- Un essai `far` de plus a chargé avec une autre vue (signature `12-7-14-4`) : 21,0 img/s, non comparable. Toujours vérifier la signature.
+
+## larp 1.3.0 et 1.3.1-rc.3 : ce que le pack y gagnerait (lu le 10/12, rien de mesuré)
+
+Le pack est bâti sur larp 1.2.6-rc.1 (commit amont `6e1c82a2`). Depuis : 87 commits jusqu'à `v1.3.1-rc.3` (9/12, encore en test). Ce qui touche un joueur du pack :
+
+- **Processeur** : `perf(gpu)` #3986 (tables de descripteurs balayées hors du verrou d'envoi), #2338 et #2226 (moins d'allocations par image). À mesurer là où la carte attend le processeur (0.5 et moins : ~19 ms par image « between lists » chez nous).
+- **Cartes de moins de 10 Go** (GTX 1070, 1080) : correctif de l'effondrement des img/s après 15 à 90 min (#3789, #3949, #4340 ; `LARP_RESIDENCY_ALIAS_POOL`, actif par défaut en 1.3.1-rc.2).
+- **Image** : objets noirs qui clignotent (#433, données périmées dans les pipelines mesh sur NVIDIA) ; ombres du soleil en escalier (#432, #2586).
+- **Chargement** : archives lues ~4 fois plus vite (#3951) ; un même shader n'est plus compilé deux fois (#4434).
+- **Son** : `feat(audio)` contournement de la réverbération côté processeur (#2023). Le crépitement après une heure (#4068) n'est pas corrigé.
+- **Cache de shaders** : le format de clé change en 1.3.0 : tout est retraduit une fois (puis seulement ce qui change d'une version à l'autre).
+- **Pas encore dans une version** : la passe de simplification des shaders traduits (#3758, sur `main`, ~5 300 programmes changés, attend une version à reconstruction complète) : la seule piste amont qui joue sur le temps de la carte.
+
+Coût du passage : le patch GTX10 fait 22 fichiers (+3 420 lignes) ; larp a modifié 13 d'entre eux depuis, dont `host.rs` (463 lignes), `draw.rs` (133), `pipeline/make.rs` (142), `emit/lower.rs` (612), `emit/rayquery.rs` (666). Un report à la main, puis une recompilation complète des pipelines.
+
 ## Lossless Scaling (génération d'images sur une 2e carte)
 
 Profil qui marche : LSFG 3, adaptatif 30, flow scale 100, capture DXGI, génération sur la 2e carte. À 15–22 img/s de base, les mouvements rapides de caméra déforment (il faut 30–40 vraies images/s pour bien faire). Essais possibles : Queue target 1, ou X2 fixe.
+
+## Telephone vide de jour (corrigé 9/12)
+
+- Build diag, telephone ouvert (contacts), dump de toutes les cibles : l'interface du telephone est bien dessinee dans sa cible 512x1024 sRGB (f29) : heure, icones, "Rappels". Le dessin de l'UI marche.
+- L'ecran du telephone dans le monde reste uniforme (albedo 0c0408, aucune trace d'UI dans la couleur HDR 768x432) : la texture est mal lue ou trop faible a l'ecran.
+- Exposition de jour lue dans la cible 1x1 : 0.00036 (log2 -11.45). Piste : l'emissif de l'ecran n'est pas compense par l'exposition (visible la nuit seulement). Relecture CPU de l'exposition saine (copyback : 1 Map/image, copies arrivees).
+- Suite : meme dump la nuit (jeu relance 00:09 dans le dossier de test, save a 13h22, nuit dans ~13 min) et comparer ; si l'UI apparait la nuit, chercher d'ou vient le multiplicateur d'emissif.
+- Crash titre (larp-image+0x53e16e8, lecture 0xffffffff00000009) 4 min apres le dump, meme famille que les precedents.
+
+### Suite (9/12, nuit puis lever du jour)
+- Ce n'est pas un écran noir : l'UI est dessinée mais trop faible de jour, sous le reflet du ciel sur la vitre. Elle s'efface progressivement au lever du jour (vu par le joueur, 7 h en jeu).
+- `raymiss=0` change le voile gris (c'est le reflet). `ambient=0` rend l'UI un peu plus lisible. `most`, `evsoft` et `specular` n'y font rien.
+- La texture de l'UI (512x1024 f29) n'est lisible que pendant quelques draws G-buffer. Le seul propre au téléphone ouvert vu le 9/12 est le pixel `90487027c0920b4c`, qui ne tourne que ~2 s à l'ouverture. Rien de l'UI dans le G-buffer en fin d'image, jour comme nuit.
+- Les essais `skip=` en direct ne prouvent rien (image figée, voir CLAUDE.md).
+- Piste « constantes périmées NVIDIA » (USER_ZERO) : compilée, pas testée, **écartée** (la cause était 909d, plus bas). Peu probable vu la baisse progressive avec le jour ; elle force aussi à recompiler tout le cache de pipelines. Le code est gardé comme trace dans la branche `piste-user-zero`, à ne pas fusionner.
+- À faire : trouver le programme qui lit l'UI (accès par le tas, absent des tables). Pour ça, enregistrer les draws de la fenêtre où l'UI est lisible (`LARP_RECORD`, F8) et comparer jour et nuit.
+
+### Cause et correctif (9/12)
+- Le programme de l'écran est le pixel `909d7b7af414d9e0` (PS_DeferredTextured, mesh `5cbcffe7dfa18da4`), dessiné en « corner » (meshemu, ExecuteIndirect) juste après le corps du téléphone (`68cf7088c42fc83f`, qui n'écrit que l'albédo noir de l'écran). En build diag, les draws corner n'apparaissent ni dans `frame-N-ops.txt` ni dans l'enregistreur : d'où les fausses pistes (68cf, compute matériau).
+- Cause : 909d écrit dans le G-buffer (mrt5) un émissif = couleur de l'UI × 1/L. 1/L est le 2e dword du buffer lux de `3fe821a8916a4564` ([L, 1/L, 8, 1/8], L plafonné à 256). L'éclairage remultiplie par L, donc à l'écran l'UI ne vaut plus que sa couleur × l'exposition. À midi l'exposition est 1,97e-4 contre 0,205 le soir : l'UI est ~1000 fois plus sombre et noyée sous le reflet du ciel.
+- Correctif dans `by_hash/code.rs` : 3 entrées `Code` pour 909d (len 7040, fnv 0x9d88_3fda_e7bb_eed0). Elles prennent max(1/L, L^1,5/512) au lieu de 1/L dans les deux chemins (0x1638, et 0x172c/0x176c). L^1,5 est calculé sur les bits du flottant : b + b/2 moins 0x24400000. Rien ne change jusqu'à L ≈ 12 (soir, nuit). À L = 256 le facteur vaut 8 au lieu de 1/256 : l'écran doit être environ 2 fois plus lumineux que le soir (l'exposition baisse à peu près en L^-2,2 entre les deux mesures). Les entrées 68cf (plancher 0,1) sont retirées : c'était le mauvais programme.
+- Vérifié en jeu avec une première version, max(1/L, L/128), en diag puis en release (dossier de test à part) :
+  - midi (save 02:15, 12 h 55) : écran lisible ; émissif mesuré 0,286 contre 0,00056 avant ;
+  - matin (8 h) : lisible ;
+  - soir (save 01:41, 18 h 49) : inchangé (0,0137).
+- Version L^1,5 (celle du dépôt) testée en jeu par le joueur le 9/12 : écran lisible de jour.
+- Méthode de mesure fiable : `skip=` en direct, puis lecture chiffrée de l'entrée émissive du composite (`f0c91b4d2578f5bf`, t0+158) avec `LARP_RECORD`. Sauter 909d met l'émissif à 0. Méthode complète : `DIAGNOSTIC.md`.
+- À faire :
+  - Vérifier d'autres écrans (télé, ordinateur) s'ils utilisent ce programme : ils seraient eux aussi plus lumineux de jour.
+  - Faire apparaître les draws corner dans les dumps et l'enregistreur diag. Un patch d'essai existe hors dépôt (draw.rs) ; il n'est pas reporté.

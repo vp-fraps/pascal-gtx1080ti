@@ -1,5 +1,14 @@
 # Changelog
 
+## GTX10 pack v1.1 (2026-12-08): command lists with Agility SDK 1.620
+
+- **Fix: "a host command list did not close" with the Agility SDK 1.620.** That runtime gives every command
+  list a vtable of its own on the heap, and meshemu kept hooked vtables one by one in 8 places: from the 9th
+  list on, lists were not hooked, their DispatchMesh went to the runtime's "unsupported" stub and Close
+  failed (E_FAIL). Vtables are now kept by kind (QueryInterface and GetType, slots 0 and 8) and original, so
+  every list of a known kind is hooked, and a vtable not found by address takes its kind's original. The
+  debug layer and DRED hid the bug (they wrap the lists, one vtable). Windows 10 needs this runtime.
+
 ## v0.3.1-beta (2026-11-03): drag-and-drop install
 
 - **Install by dragging one folder:** the release zip now mirrors the game folder. Drag its `End` folder

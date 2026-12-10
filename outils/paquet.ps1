@@ -1,7 +1,7 @@
 param(
   [Parameter(Mandatory)][string]$Fsr,            # dossier des DLL AMD FSR 3.1 (FidelityFX SDK 2.4.0 : amd_fidelityfx_*_dx12.dll + license.md)
   [Parameter(Mandatory)][string]$MeshemuOutils,  # dossier tools d'une release meshemu (dxcompiler.dll, dxc-licenses, meshemu-conv-licenses.txt)
-  [string]$Version = '1.0'
+  [string]$Version = '1.1'
 )
 # Assemble le zip a publier en Release : les binaires compiles (compiler-larp.ps1, compiler-meshemu.ps1 -> paquet\bin),
 # les fichiers de jeu\ du depot, FSR et les DLL de DXC. Rien du jeu, aucun cache de pipelines.
@@ -29,7 +29,7 @@ Copy-Item "$root\LISEZ-MOI-PAQUET.txt" "$stage\LISEZ-MOI-GTX10.txt"
 Copy-Item "$root\README-PAQUET.en.txt" "$stage\README-GTX10.txt"
 & "$PSScriptRoot\scan-perso.ps1" -Chemins $stage -Binaires
 if ($LASTEXITCODE) { throw 'infos personnelles trouvees : zip non fait' }
-$zip = Join-Path $p "GTX10-pack-v$Version-larp-1.2.3.zip"
+$zip = Join-Path $p "GTX10-pack-v$Version.zip"
 if (Test-Path $zip) { Remove-Item $zip }
 # Pas Compress-Archive : sous PowerShell 5.1 il ecrit des chemins avec \ dans le zip (hors norme, casse 7-Zip/Linux/macOS).
 Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
