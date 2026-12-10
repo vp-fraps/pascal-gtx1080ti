@@ -1939,8 +1939,24 @@ fn rename_locals(line: &str, defined: &HashSet<String>, prefix: &str) -> String 
 
 /// One copy of the body for the corner VS. `first`: the copy that runs as the primitive's thread and keeps
 /// only what EmitIndices and SetMeshOutputCounts say; otherwise the copy that runs as the vertex's thread.
-fn corner_copy(body: &[String], defined: &HashSet<String>, first: bool, nthreads: i64) -> R<Vec<String>> {
+/// `shared`: values this copy takes from the first one (lite::plan); the body given no longer defines them.
+fn corner_copy(body: &[String], defined: &HashSet<String>, first: bool, nthreads: i64, shared: &HashSet<String>) -> R<Vec<String>> {
     let prefix = if first { "a." } else { "b." };
+    let rename = |line: &str| -> String {
+        if shared.is_empty() {
+            return rename_locals(line, defined, prefix);
+        }
+        re!(r"%[\w.$-]+").replace_all(line, |c: &regex::Captures| {
+            let tok = &c[0][1..];
+            if shared.contains(tok) {
+                format!("%a.{tok}")
+            } else if defined.contains(tok) {
+                format!("%{prefix}{tok}")
+            } else {
+                c[0].to_string()
+            }
+        }).into_owned()
+    };
     let (tid, dx) = if first { ("%emu.p", "%emu.dxa") } else { ("%emu.t", "%emu.dxb") };
     let call_tid = Regex::new(&format!(r"^\s*(%[\w.]+) = call i32 {THREAD_ID_OPS}\(i32 (\d+)(?:, i32 (\d+))?\)$")).unwrap();
     let left = Regex::new(&format!(r"@dx\.op\.(setMeshOutputCounts|emitIndices|storeVertexOutput)|{THREAD_ID_OPS}")).unwrap();
@@ -1994,13 +2010,85 @@ fn corner_copy(body: &[String], defined: &HashSet<String>, first: bool, nthreads
         } else {
             made.push(ln.clone());
         }
-        out.extend(made.iter().map(|l| rename_locals(l, defined, prefix)));
+        out.extend(made.iter().map(|l| rename(l)));
     }
     Ok(out)
 }
 
 /// The mesh shader as a vertex shader for one primitive corner (see the section's comment).
 pub fn convert_ms_to_corner_vs(ms_ll: &str) -> R<(String, CornerMeta)> {
+    corner_vs(ms_ll, None).map(|(ll, meta, _)| (ll, meta))
+}
+
+/// The same made lighter (lite.rs): what it stores in the outputs something reads is what the plain one
+/// stores. `keep`: the vertex output components (signature element, column) that are read (corner_keep);
+/// None: all of them.
+pub fn convert_ms_to_corner_vs_lite(ms_ll: &str, lite: &crate::lite::Lite, keep: Option<&HashSet<(i64, i64)>>)
+                                    -> R<(String, CornerMeta, crate::lite::Counts)> {
+    corner_vs(ms_ll, Some((lite, keep))).map(|(ll, meta, counts)| (ll, meta, counts.unwrap_or_default()))
+}
+
+/// The vertex output components (signature element, column) of a mesh shader that a draw reads: every
+/// system value (position, clip and cull distances, and whichever else the rasterizer takes), and what the
+/// pixel shader loads, by any of the ways it can (`ps_ll`; None: there is none). A pixel shader input this
+/// cannot match to one output keeps everything: None.
+pub fn corner_keep(ms_ll: &str, ps_ll: Option<&str>) -> Option<HashSet<(i64, i64)>> {
+    let m = Module::new(ms_ll);
+    let (_, _, sig) = entry_info(&m);
+    let outputs = parse_sig_elements(&m, md_ref(&sig[1]));
+    let mut keep: HashSet<(i64, i64)> = HashSet::new();
+    for e in &outputs {
+        if e.name.to_uppercase().starts_with("SV_") {
+            keep.extend((0..4).map(|c| (e.id, c)));
+        }
+    }
+    let Some(ps_ll) = ps_ll else { return Some(keep) };
+    let by_sem: HashMap<(String, Vec<i64>), &SigElem> =
+        outputs.iter().map(|e| ((e.name.to_uppercase(), e.sem_idx.clone()), e)).collect();
+    // What the pixel shader reads of each of its inputs: columns, or all of them (None).
+    let mut read: HashMap<i64, Option<HashSet<i64>>> = HashMap::new();
+    for c in re!(r"@dx\.op\.(loadInput|evalSnapped|evalCentroid|evalSampleIndex|attributeAtVertex)\.\w+\(i32 \d+, i32 ([^,]+), i32 [^,]+, i8 ([^,)]+)")
+        .captures_iter(ps_ll)
+    {
+        let Ok(id) = c[2].parse::<i64>() else { return None };
+        match c[3].parse::<i64>() {
+            Ok(col) => {
+                if let Some(cols) = read.entry(id).or_insert_with(|| Some(HashSet::new())) {
+                    cols.insert(col);
+                }
+            }
+            Err(_) => {
+                read.insert(id, None);
+            }
+        }
+    }
+    for e in ps_inputs(ps_ll) {
+        if SYSTEM_GENERATED_PS_INPUTS.contains(&e.name.as_str()) {
+            continue;
+        }
+        let Some(cols) = read.get(&e.id) else { continue };
+        let out = by_sem.get(&(e.name.to_uppercase(), e.sem_idx.clone()))?;
+        // The same place in the vertex on both sides, or nothing is known about which column is which.
+        if (out.start_row, out.start_col) != (e.start_row, e.start_col) {
+            return None;
+        }
+        match cols {
+            Some(cols) => keep.extend(cols.iter().map(|c| (out.id, *c))),
+            None => keep.extend((0..4).map(|c| (out.id, c))),
+        }
+    }
+    Some(keep)
+}
+
+/// Every vertex output component (signature element, column) a mesh shader stores.
+pub fn corner_outputs(ms_ll: &str) -> HashSet<(i64, i64)> {
+    re!(r"@dx\.op\.storeVertexOutput\.\w+\(i32 171, i32 (\d+), i32 [^,]+, i8 (\d+),").captures_iter(ms_ll)
+        .map(|c| (c[1].parse().unwrap(), c[2].parse().unwrap()))
+        .collect()
+}
+
+fn corner_vs(ms_ll: &str, lite: Option<(&crate::lite::Lite, Option<&HashSet<(i64, i64)>>)>)
+             -> R<(String, CornerMeta, Option<crate::lite::Counts>)> {
     let mut m = Module::new(ms_ll);
     let (_, smaj, smin) = shader_kind(&m);
     let (eid, mut eitems, sig) = entry_info(&m);
@@ -2038,7 +2126,8 @@ pub fn convert_ms_to_corner_vs(ms_ll: &str) -> R<(String, CornerMeta)> {
     let inputs = m.add_md(&format!("!{{!{vid}, !{iid}}}"));
     let sig_id = m.add_md(&format!("!{{!{inputs}, {}, null}}", sig[1]));
     eitems[2] = format!("!{sig_id}");
-    eitems[4] = format!("!{}", m.add_md(&format!("!{{{}}}", new_props.join(", "))));
+    let props_id = m.add_md(&format!("!{{{}}}", new_props.join(", ")));
+    eitems[4] = format!("!{props_id}");
     m.set_md(eid, &format!("!{{{}}}", eitems.join(", ")))?;
     m.lines.retain(|ln| !ln.starts_with("!dx.viewIdState"));
 
@@ -2096,8 +2185,35 @@ pub fn convert_ms_to_corner_vs(ms_ll: &str) -> R<(String, CornerMeta)> {
             "0".into()
         }
     };
-    let a = corner_copy(&body, &defined, true, nthreads)?;
-    let b = corner_copy(&body, &defined, false, nthreads)?;
+    let none = HashSet::new();
+    let (a, b, counts) = match lite {
+        None => (corner_copy(&body, &defined, true, nthreads, &none)?, corner_copy(&body, &defined, false, nthreads, &none)?, None),
+        Some((lite, keep)) => {
+            let plan = crate::lite::plan(&body, lite, keep)?;
+            (corner_copy(&plan.first, &defined, true, nthreads, &none)?,
+             corner_copy(&plan.second, &defined, false, nthreads, &plan.shared)?, Some(plan.counts))
+        }
+    };
+    if lite.is_some() {
+        // Indexing the descriptor heaps is declared (shader flags) only if what is left still does it: the
+        // validator compares the two.
+        let heap = |sampler: &str| a.iter().chain(&b).any(|l| {
+            re!(r"@dx\.op\.createHandleFromHeap\(i32 218, i32 [^,]+, i1 (\w+),").captures(l).is_some_and(|c| &c[1] == sampler)
+        });
+        let declared = flags | 0x10;
+        let mut used = declared;
+        if !heap("false") {
+            used &= !0x4000_0000i64;
+        }
+        if !heap("true") {
+            used &= !0x8000_0000i64;
+        }
+        if used != declared {
+            let mut props = new_props.clone();
+            props[1] = format!("i64 {used}");
+            m.set_md(props_id, &format!("!{{{}}}", props.join(", ")))?;
+        }
+    }
 
     let mut f: Vec<String> = vec![
         m.lines[start].clone(),
@@ -2151,5 +2267,5 @@ pub fn convert_ms_to_corner_vs(ms_ll: &str) -> R<(String, CornerMeta)> {
     lines.extend(f);
     lines.extend(m.lines[end..].iter().cloned());
     m.lines = drop_unused_decls(lines);
-    Ok((m.text(), CornerMeta { verts: 3 * slots, threads: nthreads, max_prims }))
+    Ok((m.text(), CornerMeta { verts: 3 * slots, threads: nthreads, max_prims }, counts))
 }
