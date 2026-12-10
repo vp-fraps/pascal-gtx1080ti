@@ -48,6 +48,11 @@ pub(crate) fn set_live(key: &str, value: &str) {
             tracing::info!(key, ms = ms.min(most), "XMA decoding: updated live");
         }
         "bgcut" => crate::background::live(value != "0"),
+        "tilesbarrier" => {
+            let on = value != "0";
+            tiles_barrier_cell().store(on, Ordering::Relaxed);
+            tracing::info!(on, "global UAV barriers around tiled_lighting:CS_MaterialTilesInitial: updated live");
+        }
         _ => {}
     }
 }
@@ -126,4 +131,17 @@ fn byte_views_cell() -> &'static AtomicBool {
 /// cache): on unless `GTX10_BYTE_VIEWS=0`, or `byteviews=0` live.
 pub(crate) fn byte_views_on() -> bool {
     byte_views_cell().load(Ordering::Relaxed)
+}
+
+fn tiles_barrier_cell() -> &'static AtomicBool {
+    static ON: OnceLock<AtomicBool> = OnceLock::new();
+    ON.get_or_init(|| AtomicBool::new(larp_core::switch::on("LARP_TILES_BARRIER")))
+}
+
+/// Whether the dispatches of `tiled_lighting:CS_MaterialTilesInitial` get a
+/// global UAV barrier before and after (`crate::pipeline::host::TILES_INITIAL`,
+/// larpcity/larp PR #4576): off unless `LARP_TILES_BARRIER=1`, or
+/// `tilesbarrier=1` live.
+pub(crate) fn tiles_barrier_on() -> bool {
+    tiles_barrier_cell().load(Ordering::Relaxed)
 }
