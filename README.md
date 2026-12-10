@@ -9,7 +9,8 @@ Fork de [cicicitroen/pascal-gtx10](https://github.com/cicicitroen/pascal-gtx10),
 - **Manette** : le lanceur demande « Clavier-souris ou Manette » ; avec la manette, ce sont ses boutons qui s'affichent à l'écran, pas les touches du clavier. Proposé à l'auteur du pack d'origine.
 - **Réglages mesurés sur GTX 1080 Ti** (ci-dessous), avec le détail dans [docs/NOTES.md](docs/NOTES.md).
 - **Un outil de mesure**, [`outils/campagne.ps1`](outils/campagne.ps1) : il relance le jeu sur la même sauvegarde et la même vue, relève les images par seconde, prend une capture, et peut couper des programmes du jeu un par un pour voir ce qu'ils coûtent.
-- **Branche [`larp-1.3.1`](../../tree/larp-1.3.1)** (expérimentale) : le patch GTX10 porté sur larp 1.3.1-rc.3.
+- **larp 1.3.0** : les sources de larp de ce dépôt sont passées de 1.2.6-rc.1 à la version stable 1.3.0, patch GTX10 porté sans autre changement. Le pack d'origine publie toujours larp 1.2.6 : pour profiter de 1.3.0, il faut compiler (`outils/compiler-larp.ps1`).
+- **Branche [`larp-1.3.1`](../../tree/larp-1.3.1)** (expérimentale) : le patch GTX10 porté sur larp 1.3.1-rc.3, et des essais sur le son.
 
 ### Installer
 

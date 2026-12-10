@@ -9,7 +9,8 @@ Fork of [cicicitroen/pascal-gtx10](https://github.com/cicicitroen/pascal-gtx10),
 - **Gamepad**: the launcher asks "Keyboard and mouse or Gamepad"; with the gamepad, its buttons are shown on screen instead of keyboard keys. Offered to the original pack's author.
 - **Settings measured on a GTX 1080 Ti** (below), with the details in [docs/NOTES.md](docs/NOTES.md) (in French).
 - **A measuring tool**, [`outils/campagne.ps1`](outils/campagne.ps1): it starts the game again on the same save and the same view, records the frame rate, takes a screenshot, and can cut the game's programs one by one to see what each costs.
-- **Branch [`larp-1.3.1`](../../tree/larp-1.3.1)** (experimental): the GTX10 patch ported to larp 1.3.1-rc.3.
+- **larp 1.3.0**: this repository's larp sources moved from 1.2.6-rc.1 to the stable 1.3.0, with the GTX10 patch ported and nothing else changed. The original pack still ships larp 1.2.6: to run 1.3.0, build it (`outils/compiler-larp.ps1`).
+- **Branch [`larp-1.3.1`](../../tree/larp-1.3.1)** (experimental): the GTX10 patch ported to larp 1.3.1-rc.3, and sound experiments.
 
 ### Install
 
