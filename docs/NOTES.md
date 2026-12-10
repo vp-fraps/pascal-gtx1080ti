@@ -233,6 +233,24 @@ Au passage : les tests de `larp-gpu` ne se compilaient plus depuis le patch (cha
 4. Toujours en direct, le son, sur la même série de barrières, à l'oreille : `xmalead=0` + `xmahold=0` puis `60` + `50` ; `xmaprio=1` puis `2` ; `xmapool=0` puis `1`.
 5. Ce qui ne change qu'au lancement, avec `outils\campagne.ps1` (2 lancements par réglage, référence comprise) : `LARP_DEFER_LISTS=auto` (le plus prometteur pour le processeur, à juger aussi sur les saccades), puis seulement si utile `LARP_AUDIO_ASYNC=0` et `LARP_DENORMALS=keep`.
 
+### Premières mesures en direct (10/12 au soir)
+
+Exe de la branche `vodka`, GTX 1080 Ti, 1920x1080, `upscaler_mode = balanced` (0.58), `GTX10_OMBRES=far`, `bvh_quality = low`. Vue fixe à un carrefour animé en ville, à la tombée de la nuit. Le personnage marche contre un mur : sans commande pendant ~30 s, le jeu passe en caméra cinématique et la vue change. Alternance en direct dans `ambient-live.txt`, 60 s par phase, 10 premières secondes écartées, médiane des lignes « fps » du journal.
+
+| Réglage | img/s (3 phases) | moyenne | ms preparing | draws | carte |
+|---|---|---|---|---|---|
+| `fencewait=0` | 16,8 / 15,0 / 16,5 | 16,1 | 11,4 | 7 064 à 7 372 | 86–93 % |
+| `fencewait=1` | 15,2 / 14,9 / 15,6 | 15,2 | 11,9 | 7 178 à 7 739 | 91–92 % |
+| `byteviews=0` | 16,5 / 16,6 / 17,2 | 16,8 | 11,7 | 7 224 à 7 544 | 88–90 % |
+| `byteviews=1` | 16,5 / 16,8 / 17,0 | 16,8 | 11,7 | 7 100 à 7 784 | 89–90 % |
+
+- `byteviews` : aucune différence à l'arrêt. `fencewait` : 0,9 img/s de moins quand il est actif, mais le nombre de draws montait pendant ces phases (la nuit tombait) et la référence juste avant était à 16,3 : dans le bruit de cette vue. Compteurs de l'attente des fences sur 7 min : `fast=10372 slept=1024 timed_out=2 title=0` (le détour prend tous les cas).
+- **Sur cette vue, la carte est le plafond** (86 à 93 % occupée) : rien de ce qui soulage le processeur ne peut s'y voir. Ces deux réglages sont à rejuger en roulant, où « ms preparing » monte.
+- À l'oreille, la série de barrières sonne juste avec le son réglé « tout actif ».
+- meshemu, d'après son journal de la même partie : la voie en deux temps est vide (6 draws sur 110 millions), 15 111 paires sur 15 309 sont en voie « corner ». La voie lente n'est donc plus un levier ; ce qui reste est le coût de la voie « corner » elle-même (dessin sans index : chaque coin de triangle relance le programme de sommet).
+
+Prêts pour la suite, au lancement : `LARP_DEFER_LISTS=auto`, et les 9 passes de la PR #4576 par `GTX10_SAUTER_PLUS=hash,hash` dans `config-gtx10.cmd` (le lanceur les ajoute à `LARP_SKIP_PIPELINES`), à mesurer chacune à part avec `outils\campagne.ps1`.
+
 ## Lossless Scaling (génération d'images sur une 2e carte)
 
 Profil qui marche : LSFG 3, adaptatif 30, flow scale 100, capture DXGI, génération sur la 2e carte. À 15–22 img/s de base, les mouvements rapides de caméra déforment (il faut 30–40 vraies images/s pour bien faire). Essais possibles : Queue target 1, ou X2 fixe.

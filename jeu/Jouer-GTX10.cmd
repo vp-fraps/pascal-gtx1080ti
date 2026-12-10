@@ -64,6 +64,8 @@ rem Sans ray tracing materiel : chaque rayon rate (pas de taches arc-en-ciel).
 set "LARP_RT_MISS=1"
 rem 3 programmes d'eclairage indirect qui parcourent des structures RT que rien ne construit (grain blanc en interieur).
 set "LARP_SKIP_PIPELINES=f22a76fcb967ee59,b58eb3ca6ee46427,f607780aa8e502d0"
+rem Programmes de plus a sauter, pour un essai : GTX10_SAUTER_PLUS=hash,hash dans config-gtx10.cmd (ajoutes a la liste).
+if defined GTX10_SAUTER_PLUS set "LARP_SKIP_PIPELINES=%LARP_SKIP_PIPELINES%,%GTX10_SAUTER_PLUS%"
 set "LARP_CACHE_DIR=%LARP_ROOT%\cache"
 set "LARP_DATA_DIR=%LARP_ROOT%\data"
 set "LARP_SHADER_REPLACE=%LARP_ROOT%\bin\shader-replace"
