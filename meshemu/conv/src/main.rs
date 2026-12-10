@@ -351,6 +351,8 @@ struct LiteTotals {
     corners: AtomicUsize,
     drawn: AtomicUsize,
     undrawn: AtomicUsize,
+    /// What the compared corners ran (lite::Checked::ran), not drawn then drawn.
+    ran: [AtomicUsize; 8],
 }
 
 /// What one mesh shader's pairs get: (pixel shader, line for the log).
@@ -437,6 +439,9 @@ fn lite_ms(dxc: &Dxc, dump: &Path, cache: &Path, set: &Path, lite: &lite::Lite, 
                 tot.drawn.fetch_add(checked.drawn, Ordering::Relaxed);
                 if checked.drawn == 0 {
                     tot.undrawn.fetch_add(1, Ordering::Relaxed);
+                }
+                for (k, n) in checked.ran.iter().flatten().enumerate() {
+                    tot.ran[k].fetch_add(*n, Ordering::Relaxed);
                 }
                 Ok((vs, format!("body {}/{} first {}/{} second {}/{} shared {}/{} zeroed {} checked {}/{}", n.body.0, n.body.1,
                                 n.first.0, n.first.1, n.second.0, n.second.1, n.shared.0, n.shared.1, n.zeroed, checked.drawn, checked.corners)))
@@ -556,6 +561,11 @@ fn lite_main(dump: &Path, cache: &Path, out: &Path, name: &str, list: Option<&st
     println!("  shaders made, instructions/loads: body {}/{}, first copy {}/{}, second copy {}/{} with {}/{} more taken from the first; {} output components stored as zero",
              c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8]);
     println!("  compared with the plain shaders: {} corners, {} of drawn triangles; {} shaders with none drawn", g(&tot.corners), g(&tot.drawn), g(&tot.undrawn));
+    let r: Vec<usize> = tot.ran.iter().map(g).collect();
+    let per = |n: usize, d: usize| if d == 0 { 0.0 } else { n as f64 / d as f64 };
+    let (dead, live) = (g(&tot.corners) - g(&tot.drawn), g(&tot.drawn));
+    println!("  ran per corner as written, instructions/loads: not drawn {:.0}/{:.1} plain, {:.0}/{:.1} lite; drawn {:.0}/{:.1} plain, {:.0}/{:.1} lite",
+             per(r[0], dead), per(r[1], dead), per(r[2], dead), per(r[3], dead), per(r[4], live), per(r[5], live), per(r[6], live), per(r[7], live));
     Ok(())
 }
 

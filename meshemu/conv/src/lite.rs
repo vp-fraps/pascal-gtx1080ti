@@ -681,7 +681,17 @@ pub fn plan(body: &[String], lite: &Lite, keep: Option<&HashSet<(i64, i64)>>) ->
                     counts.body.1 += 1;
                 }
             }
-            if i.def.is_some() || i.term.is_some() {
+            if i.term.is_some() {
+                continue;
+            }
+            if i.def.is_some() {
+                // A value whose instruction also acts (a write through an unordered-access view, a function
+                // of the shader's own) must not be dropped with its value, nor run once for two threads.
+                if re!(r" = (?:tail )?call ").is_match(&i.code)
+                    && (!i.code.contains(" @dx.op.") || re!(r"@dx\.op\.(atomic\w*|\w*[Ss]tore\w*|writeSamplerFeedback\w*)\.").is_match(&i.code))
+                {
+                    bail!("a call with an effect the lighter conversion does not know: {}", i.code.trim());
+                }
                 continue;
             }
             // Nothing else may act on its own: the copies drop what they do not name.
@@ -962,10 +972,12 @@ impl Prog {
         Ok(Prog { blocks, slots: slot.len() })
     }
 
-    /// The outputs of one vertex: (signature element, row, column) -> the bits stored last.
-    pub fn run(&self, vertex: u32, instance: u32, seed: u64, byte_mask: u8) -> R<BTreeMap<(u64, u64, u64), u64>> {
+    /// The outputs of one vertex: (signature element, row, column) -> the bits stored last; and what it ran:
+    /// instructions, and loads of resource data among them.
+    pub fn run(&self, vertex: u32, instance: u32, seed: u64, byte_mask: u8) -> R<(BTreeMap<(u64, u64, u64), u64>, [usize; 2])> {
         let mut v: Vec<[u64; 5]> = vec![[0; 5]; self.slots];
         let mut out = BTreeMap::new();
+        let mut loads = 0usize;
         let data_mask = (byte_mask as u64) * 0x0101_0101;
         let get = |v: &Vec<[u64; 5]>, r: Rv| -> u64 {
             match r {
@@ -1074,6 +1086,7 @@ impl Prog {
                         [h, 0, 0, 0, 0]
                     }
                     Op::Data(handle, at, step) => {
+                        loads += 1;
                         let h = mix(seed, get(&v, *handle));
                         let base = at.iter().fold(0u64, |s, a| s.wrapping_add(mask_to(get(&v, *a), 32)));
                         let word = |k: u64| mix(h, base.wrapping_add(k * step)) & data_mask;
@@ -1111,7 +1124,7 @@ impl Prog {
             }
             from = cur;
             cur = match &b.term {
-                PTerm::Ret => return Ok(out),
+                PTerm::Ret => return Ok((out, [steps, loads])),
                 PTerm::Br(t) => *t,
                 PTerm::Cond(c, t, e) => if get(&v, *c) & 1 != 0 { *t } else { *e },
             };
@@ -1284,6 +1297,9 @@ pub struct Checked {
     pub corners: usize,
     /// Those of a triangle that is drawn (the others are thrown out by both).
     pub drawn: usize,
+    /// What the corners ran, as the shaders are written (a driver removes dead code of its own): instructions
+    /// and loads, of the plain shader then of the lighter one, for corners not drawn [0] and drawn [1].
+    pub ran: [[usize; 4]; 2],
 }
 
 /// The lines of the entry function of a module's text, between its braces.
@@ -1332,8 +1348,8 @@ pub fn check(plain_ll: &str, lite_ll: &str, ignore: &HashSet<(i64, i64)>, slots:
             for &p in &prims {
                 for corner in 0..3 {
                     let vertex = p * 3 + corner;
-                    let a = plain.run(vertex, instance, seed, byte_mask)?;
-                    let b = lite.run(vertex, instance, seed, byte_mask)?;
+                    let (a, ran_a) = plain.run(vertex, instance, seed, byte_mask)?;
+                    let (b, ran_b) = lite.run(vertex, instance, seed, byte_mask)?;
                     let kept = |m: &BTreeMap<(u64, u64, u64), u64>| -> Vec<((u64, u64, u64), u64)> {
                         m.iter().filter(|(k, _)| !ignore.contains(&(k.0 as i64, k.2 as i64))).map(|(k, v)| (*k, *v)).collect()
                     };
@@ -1345,8 +1361,12 @@ pub fn check(plain_ll: &str, lite_ll: &str, ignore: &HashSet<(i64, i64)>, slots:
                         bail!("check: corner {corner} of primitive {p}, group {instance}, data set {k}.{round}: {what}");
                     }
                     done.corners += 1;
-                    if a.len() > 4 || a.values().next().is_some_and(|x| *x != fb(2.0)) {
+                    let drawn = a.len() > 4 || a.values().next().is_some_and(|x| *x != fb(2.0));
+                    if drawn {
                         done.drawn += 1;
+                    }
+                    for (k, n) in [ran_a[0], ran_a[1], ran_b[0], ran_b[1]].into_iter().enumerate() {
+                        done.ran[drawn as usize][k] += n;
                     }
                 }
             }
