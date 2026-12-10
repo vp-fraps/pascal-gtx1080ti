@@ -171,6 +171,31 @@ Branche `larp-1.3.1`. Compilé avec `compiler-larp.ps1 -Cpu native` (8 min) ; il
 - **Pas de gain d'img/s** (19,8 en moyenne des deux côtés) : la carte reste le plafond ; le travail processeur que 1.3.x allège n'était pas ce qui limitait. Image correcte sur la vue de test.
 - Son : les fils du son du jeu et les 2 fils du décodeur XMA sont bien dans la classe « Pro Audio » (log : `sound class ... class=true`, `XMA decoder: threads ... classed=true`). Effet sur le crépitement : à juger à l'oreille (série de barrières en voiture).
 
+## Son, plantage, traînée de la génération d'images : état au 10/12 au soir
+
+### Son : une seule correction à l'essai (#4649 de larp)
+- L'essai #2458 + #2022 (2 fils de décodage, classe « Pro Audio ») est retiré : à l'oreille c'était pire (sons manquants sur les chocs, son en retard).
+- Ce que disent les journaux de cet essai : les fils du son du jeu sont occupés de 0 à 6 % (`waits: ... busy_percent`). Ils ne manquent donc pas de temps de calcul ; multiplier les fils ou changer leur priorité ne pouvait pas aider.
+- Correction retenue, seule : la PR #4649 de larp (tête f21a0d60), non fusionnée en amont. Elle accélère le décodage XMA et la réverbération (AVX2/FMA choisis à l'exécution, le code d'origine reste en secours) sans changer l'organisation des fils ni l'ordre des sons. Ce qu'elle raccourcit, c'est la passe de décodage, celle qui doit tenir le délai du mixeur quand beaucoup de voix démarrent à la fois.
+- Réserve : l'auteur de la PR mesure le décodage à 1,4 % et la réverbération à 0,4 % du temps de larp sur sa machine. Si le grésillement ne vient pas du décodage, elle ne changera rien.
+- Pour le savoir sans se fier seulement à l'oreille, la branche ajoute une ligne de mesure toutes les 10 s : `XMA decoder: passes in the last 10 s (slow: 4 ms or more)` avec `passes`, `slow`, `longest_ms`, `most_voices`, `busy_percent`. Des passes longues au moment d'un grésillement désignent le décodage ; sinon, chercher ailleurs (`LARP_DSP_REVERB=0` coupe la réverbération pour comparer).
+- Fusion : `convolution.rs` et `fft.rs` pris de la PR ; `xma.rs` fusionné à trois, un conflit dans le jeu d'essai (gardé celui de la 1.3.1).
+- Vérifié : compilation complète (7,5 min) ; tests de `larp-formats` sur le décodeur : 22 réussis, dont la comparaison du code AVX2 avec le code d'origine. Les tests de la réverbération (`larp-hle`) n'ont pas pu tourner : la compilation de test de `larp-gpu` échoue pour une raison sans rapport (`cannot find host in emit`).
+- Pas encore écouté en jeu.
+
+### Plantage : la carte est « perdue » après un quart d'heure de jeu
+- Quatre séances de jeu des 9 et 10/12 finissent par `host GPU device removed` (0x887A0005), après 13 min, 15 min, 15 min et 2 h 30. Windows note à chaque fois « le pilote d'affichage nvlddmkm ne répondait plus » ; pour la dernière, le pilote note `Graphics TEX Exception ... TEX LAYOUT`.
+- La mémoire de la carte n'est pas en cause : 6,1 Go utilisés sur un budget de 10,3 Go au moment de la perte.
+- Les essais chronométrés (3 à 4 min) n'y arrivent jamais : cela ne se voit qu'en jouant.
+- Le réglage du pilote que larp demande n'a jamais été fait : `larp.exe nv-profile` répond « shader heap not set (the driver's 512 MiB) », et larp l'écrit en tête de chaque journal. La doc de larp y voit la cause habituelle de cette erreur sur NVIDIA. À faire une fois, en administrateur : `larp.exe nv-profile --mb 2048`. Le guide du pack n'en parle pas.
+- Si la carte se perd encore après ce réglage : `LARP_D3D12_DRED=1` fait écrire au journal la commande fautive.
+
+### Traînée derrière la voiture avec la génération d'images
+- La PR #27 du pack d'origine (`LARP_FG_TURN_RESET`) ne traite pas ce cas : elle remet la génération à zéro quand la caméra tourne de plus de N degrés entre deux images. En ligne droite à grande vitesse, la caméra ne tourne pas.
+- La cause est décrite dans le générateur lui-même (`mvfg.hlsl`, règle « shading that stays in place on screen ») : l'ombre de la voiture reste au même endroit de l'écran pendant que la route défile dessous ; le mouvement donné par le jeu est celui de la route, donc l'image générée emporte l'ombre vers l'arrière. Une règle corrige cela quand le même endroit a à peu près la même luminosité dans les deux vraies images (seuil de 6 sur 255).
+- Hypothèse, non mesurée : ces seuils ont été réglés à 30 img/s en résolution pleine. À 19 img/s et en 0.58, la route change davantage d'une image à l'autre, la règle lâche, la traînée revient. Elle grandit aussi avec le facteur (x4 montre trois images générées de suite).
+- Pour comparer sans rien compiler : `LARP_MVFG_OFF=noshade` (coupe la règle : la traînée doit empirer si l'hypothèse est bonne), et le générateur FSR (x2) qui n'a pas ce défaut de la même façon.
+
 ## larp 1.3.0 et 1.3.1-rc.3 : ce que le pack y gagnerait (lu le 10/12, rien de mesuré)
 
 Le pack est bâti sur larp 1.2.6-rc.1 (commit amont `6e1c82a2`). Depuis : 87 commits jusqu'à `v1.3.1-rc.3` (9/12, encore en test). Ce qui touche un joueur du pack :

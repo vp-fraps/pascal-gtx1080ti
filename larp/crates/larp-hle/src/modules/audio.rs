@@ -980,6 +980,45 @@ impl Xma {
         if took.as_millis() >= 4 {
             tracing::debug!(active, ms = took.as_millis(), "slow XMA decoding pass");
         }
+        pass_line(active, took);
+    }
+}
+
+/// GTX10 (mesure) : toutes les 10 s, une ligne sur le travail du fil de
+/// decodage XMA : ses passes, celles de 4 ms ou plus, la plus longue, le
+/// plus de voix a la fois et la part du temps passee a decoder. Un fil
+/// qui ne suit pas se voit ici (passes longues, part elevee) ; sinon le
+/// gresillement vient d'ailleurs.
+fn pass_line(active: u32, took: std::time::Duration) {
+    struct Tally {
+        since: Option<Instant>,
+        passes: u32,
+        slow: u32,
+        longest_us: u128,
+        voices: u32,
+        busy_us: u128,
+    }
+    static TALLY: Mutex<Tally> =
+        Mutex::new(Tally { since: None, passes: 0, slow: 0, longest_us: 0, voices: 0, busy_us: 0 });
+    let mut t = lock(&TALLY);
+    let us = took.as_micros();
+    t.passes += 1;
+    t.slow += u32::from(us >= 4000);
+    t.longest_us = t.longest_us.max(us);
+    t.voices = t.voices.max(active);
+    t.busy_us += us;
+    let since = *t.since.get_or_insert_with(Instant::now);
+    let span = since.elapsed().as_micros();
+    if span >= 10_000_000 {
+        tracing::info!(
+            passes = t.passes,
+            slow = t.slow,
+            longest_ms = (t.longest_us as f64 / 1000.0),
+            most_voices = t.voices,
+            busy_percent = (t.busy_us as f64 * 100.0 / span as f64),
+            "XMA decoder: passes in the last 10 s (slow: 4 ms or more)"
+        );
+        *t = Tally { since: Some(Instant::now()), passes: 0, slow: 0, longest_us: 0, voices: 0, busy_us: 0 };
     }
 }
 
