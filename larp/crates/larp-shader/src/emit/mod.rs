@@ -189,11 +189,46 @@ pub fn loop_report() -> bool {
 ///   64 one read for one place of a buffer the program cannot change,
 ///   over the blocks above it.
 ///
+/// Passes no value of `LARP_SHADER_OPT` turns on, each by a switch of its
+/// own (`extra_passes`); all unset, the translation is larp 1.3.0's:
+/// - `LARP_SHADER_CFG=1`: the simplification of the control flow
+///   (`bitcode::opt::CFG`, larpcity/larp #3758).
+///
 /// Part of the translation: the shader cache keys on it (`larp-gpu`'s
 /// does).
 pub fn shader_opt() -> u32 {
     static PASSES: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    *PASSES.get_or_init(|| parse_shader_opt(std::env::var("LARP_SHADER_OPT").ok().as_deref()))
+    *PASSES.get_or_init(|| {
+        parse_shader_opt(std::env::var("LARP_SHADER_OPT").ok().as_deref())
+            | extra_passes(std::env::var("LARP_SHADER_CFG").ok().as_deref())
+    })
+}
+
+/// The passes outside [`bitcode::opt::ALL`] their switches turn on: `1`,
+/// `on`, `true` or `yes`; none for anything else.
+fn extra_passes(cfg: Option<&str>) -> u32 {
+    let on = |v: Option<&str>| {
+        v.map(str::trim)
+            .is_some_and(|v| ["1", "on", "true", "yes"].iter().any(|w| v.eq_ignore_ascii_case(w)))
+    };
+    let mut passes = 0;
+    if on(cfg) {
+        passes |= bitcode::opt::CFG;
+    }
+    passes
+}
+
+#[cfg(test)]
+#[test]
+fn shader_cfg_is_off_unless_asked() {
+    assert_eq!(parse_shader_opt(None) & bitcode::opt::CFG, 0);
+    assert_eq!(parse_shader_opt(Some("0xff")) & bitcode::opt::CFG, 0);
+    for off in [None, Some(""), Some("0"), Some("off"), Some("2")] {
+        assert_eq!(extra_passes(off), 0, "{off:?}");
+    }
+    for on in ["1", " on", "TRUE", "yes\r\n"] {
+        assert_eq!(extra_passes(Some(on)), bitcode::opt::CFG, "{on:?}");
+    }
 }
 
 /// `LARP_SHADER_OPT`'s value; every pass when it is unset or
