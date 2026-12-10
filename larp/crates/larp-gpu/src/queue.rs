@@ -316,8 +316,15 @@ fn submit_cut(this: This, lists: &[This]) {
         // Sent to the card and not waited for: their host sides are taken
         // from the title's lists (which it may reset before they have run)
         // and come back, with their tables' slots, when they are settled.
-        let (taken, order) = crate::list::detach(&lists[..first]);
-        host.execute_late(taken, order, crate::queues::for_kind(queue(this).kind), [0; 2]);
+        // With `LARP_SPLIT_LATE` (larpcity/larp PR #3326), large submissions
+        // are split into closed groups (`sendprep`) so the GPU starts
+        // executing earlier groups while later groups prepare.
+        if crate::livetune::split_late() {
+            crate::host::sendprep::execute(host, &lists[..first], crate::queues::for_kind(queue(this).kind));
+        } else {
+            let (taken, order) = crate::list::detach(&lists[..first]);
+            host.execute_late(taken, order, crate::queues::for_kind(queue(this).kind), [0; 2]);
+        }
     } else if first > 0 {
         let now: Vec<_> = lists[..first]
             .iter()

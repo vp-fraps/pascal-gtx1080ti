@@ -58,6 +58,11 @@ pub(crate) fn set_live(key: &str, value: &str) {
             scratch_reuse_cell().store(on, Ordering::Relaxed);
             tracing::info!(on, "a draw's table views and kinds in buffers kept from one draw to the next: updated live");
         }
+        "splitlate" => {
+            let on = value != "0";
+            split_late_cell().store(on, Ordering::Relaxed);
+            tracing::info!(on, "large late submissions split into closed groups sent one after the other: updated live");
+        }
         "tilesbarrier" => {
             let on = value != "0";
             tiles_barrier_cell().store(on, Ordering::Relaxed);
@@ -190,4 +195,16 @@ fn scratch_reuse_cell() -> &'static AtomicBool {
 /// `LARP_SCRATCH_REUSE=1`, or `scratchreuse=1` live.
 pub(crate) fn scratch_reuse() -> bool {
     scratch_reuse_cell().load(Ordering::Relaxed)
+}
+
+fn split_late_cell() -> &'static AtomicBool {
+    static ON: OnceLock<AtomicBool> = OnceLock::new();
+    off_by_default(&ON, "LARP_SPLIT_LATE", "large late submissions split into closed groups sent one after the other")
+}
+
+/// Whether a large submission sent late is split into closed groups, each
+/// sent as soon as it is prepared (`crate::host::sendprep`, larpcity/larp
+/// PR #3326): off unless `LARP_SPLIT_LATE=1`, or `splitlate=1` live.
+pub(crate) fn split_late() -> bool {
+    split_late_cell().load(Ordering::Relaxed)
 }
