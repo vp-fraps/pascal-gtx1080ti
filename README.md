@@ -1,13 +1,51 @@
-# Pack GTX10 — larp sur cartes NVIDIA GTX 10 (Pascal)
+# Pack GTX10 pour GTX 1080 Ti
 
 *[English](README.en.md)*
 
-Un pack pour [larp](https://github.com/larpcity/larp) qui rend le jeu jouable sur une **GTX 1080**, carte sans mesh shaders ni ray tracing matériel : émulation des mesh shaders, rayons qui ratent proprement, lumière indirecte de substitution réglable en direct, exposition douce, réglages graphiques adaptés, lanceur AZERTY/QWERTY et français/anglais.
+Fork de [cicicitroen/pascal-gtx10](https://github.com/cicicitroen/pascal-gtx10), le pack qui rend le jeu jouable avec [larp](https://github.com/larpcity/larp) sur les cartes NVIDIA GTX 10. Ce fork est consacré à la **GTX 1080 Ti** : réglages mesurés sur cette carte, et ce qui les accompagne. Il ne publie pas de pack à lui : **on installe le pack d'origine**, puis on y ajoute ce qui suit.
 
-**Suis le [guide pas à pas](GUIDE.md).**
+## Ce que ce fork ajoute
+
+- **Manette** : le lanceur demande « Clavier-souris ou Manette » ; avec la manette, ce sont ses boutons qui s'affichent à l'écran, pas les touches du clavier. Proposé à l'auteur du pack d'origine.
+- **Réglages mesurés sur GTX 1080 Ti** (ci-dessous), avec le détail dans [docs/NOTES.md](docs/NOTES.md).
+- **Un outil de mesure**, [`outils/campagne.ps1`](outils/campagne.ps1) : il relance le jeu sur la même sauvegarde et la même vue, relève les images par seconde, prend une capture, et peut couper des programmes du jeu un par un pour voir ce qu'ils coûtent.
+- **Branche [`larp-1.3.1`](../../tree/larp-1.3.1)** (expérimentale) : le patch GTX10 porté sur larp 1.3.1-rc.3.
+
+### Installer
+
+1. Installer le pack d'origine en suivant son [guide](https://github.com/cicicitroen/pascal-gtx10/blob/main/GUIDE.md) (testé avec sa version 1.2).
+2. Remplacer `C:\Larp\Jouer-GTX10.cmd` par [`jeu/Jouer-GTX10.cmd`](jeu/Jouer-GTX10.cmd) de ce dépôt.
+3. Supprimer `C:\Larp\config-gtx10.cmd` pour que le lanceur repose ses questions (dont la manette), ou y ajouter `set "GTX10_MANETTE=1"`.
+
+## Réglages conseillés sur GTX 1080 Ti
+
+Images par seconde mesurées sur une GTX 1080 Ti, sortie 1920x1080, même sauvegarde et même vue (moyenne sur 60 s) :
+
+| Échelle de rendu (`upscaler_mode`) | Sans option | Ombres lointaines coupées (`GTX10_OMBRES=far`) |
+|---|---|---|
+| native (1.0) | 13,8 | 14,8 |
+| balanced (0.58) | 18,8 | 19,8 |
+
+- **Conseillé : `balanced` (0.58) et `GTX10_OMBRES=far`.** Un peu moins de 20 images par seconde, soit à peu près ce que donne 0.4, avec une image nettement plus fine. Sur cette carte, baisser la résolution rapporte peu : le coût suit le nombre d'objets dessinés plus que le nombre de pixels.
+  - `upscaler_mode = balanced` dans `data\7952987A\settings.ini` (ou F10 > Picture).
+  - `set "GTX10_OMBRES=far"` dans `config-gtx10.cmd`.
+- **Génération d'images** (F10) : plus fluide à l'œil, mais une traînée apparaît derrière la voiture quand on roule vite.
+
+Mesuré **sans effet** sur cette carte (détail dans [docs/NOTES.md](docs/NOTES.md)) :
+- les réglages « non testés » du jeu (distance des détails, herbe, véhicules, etc.) ;
+- les réglages des fils du processeur (`LARP_CORES`, `LARP_REFLEX_SLEEP`, `LARP_WAIT_SPIN_US`) ;
+- couper plus d'ombres que `far` (`keep=1`, `all`) ;
+- couper des programmes du jeu : rien de gratuit, ce qui pèse se voit à l'écran ;
+- larp 1.3.1 : mêmes images par seconde à 0.58.
+
+Le son qui crépite quand beaucoup de sons partent d'un coup n'est pas réglé : deux corrections proposées à larp ont été essayées et l'ont empiré (voir les notes).
+
+---
+
+## Le pack d'origine
 
 > [!CAUTION]
-> **Sécurité : télécharge le pack uniquement depuis les [Releases de ce dépôt](https://github.com/cicicitroen/pascal-gtx10/releases)**, et larp uniquement depuis le lien donné dans ces releases. Vérifie les SHA-256 indiqués dans la release.
+> **Sécurité : télécharge le pack uniquement depuis les [Releases du dépôt d'origine](https://github.com/cicicitroen/pascal-gtx10/releases)**, et larp uniquement depuis le lien donné dans ces releases. Vérifie les SHA-256 indiqués dans la release.
 >
 > **N'exécute rien qui vienne d'une autre personne** si tu ne sais pas exactement ce que ça fait : scripts (`.ps1`, `.cmd`, `.bat`), `.exe`, `.dll` ou zips proposés dans une *Pull Request*, une *Issue*, un commentaire, un fork, Discord ou ailleurs, même s'ils disent « corriger » le pack ou viennent « de ma part ». Je ne demande jamais de lancer un script envoyé en commentaire ou en PR.
 
@@ -40,7 +78,7 @@ Si tu essaies une autre carte, dis-le dans les *Issues* du dépôt (marche ou pa
 
 ## Jouer (sans rien compiler)
 
-1. Ouvrir la dernière version du pack dans les [**Releases**](https://github.com/cicicitroen/pascal-gtx10/releases) de ce dépôt : elle indique la version de larp à prendre, avec son lien. Télécharger ce zip de larp (`larp-v…-windows-FULL.zip`) et l'extraire dans `C:\` (le zip contient déjà un dossier `Larp` → `C:\Larp`). Un SSD de préférence (tests faits sur SSD) ; un autre lecteur que `C:` marche aussi (`D:\Larp`...).
+1. Ouvrir la dernière version du pack dans les [**Releases**](https://github.com/cicicitroen/pascal-gtx10/releases) du dépôt d'origine : elle indique la version de larp à prendre, avec son lien. Télécharger ce zip de larp (`larp-v…-windows-FULL.zip`) et l'extraire dans `C:\` (le zip contient déjà un dossier `Larp` → `C:\Larp`). Un SSD de préférence (tests faits sur SSD) ; un autre lecteur que `C:` marche aussi (`D:\Larp`...).
 2. Télécharger le zip du pack (`GTX10-pack-v….zip`, même release) et l'extraire **dans `C:\Larp`** (remplacer les fichiers : `bin\larp.exe` est remplacé). Chaque pack ne va qu'avec la version de larp indiquée dans sa release.
 3. Lancer **`Jouer-GTX10.cmd`**. Au premier lancement :
    - langue : **F**rançais (défaut) ou **E**nglish ;
