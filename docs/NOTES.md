@@ -181,6 +181,58 @@ Le pack est bâti sur larp 1.2.6-rc.1 (commit amont `6e1c82a2`). Depuis : 87 com
 
 Coût du passage : le patch GTX10 fait 22 fichiers (+3 420 lignes) ; larp a modifié 13 d'entre eux depuis, dont `host.rs` (463 lignes), `draw.rs` (133), `pipeline/make.rs` (142), `emit/lower.rs` (612), `emit/rayquery.rs` (666). Un report à la main, puis une recompilation complète des pipelines.
 
+## Reprises de VODKA (10/12)
+
+Branche `vodka` (partie de `larp-1.3.0`). [VODKA](https://github.com/skuza-oss/vodka) (GPL-3.0-or-later, comme larp et le pack) est un autre fork de larp, bâti sur la base « CNF » plus des reprises de larp, OceanDrive, GIMZZY…, **essayé sur RTX seulement**. Lu jusqu'à sa 0.5.1 (`f57e5a4`). Son code a beaucoup divergé du nôtre (`host.rs` : 11 000 lignes de différence, `draw.rs` 4 300, `audio.rs` réécrit) : rien ne se fusionne, chaque reprise de VODKA est portée à la main. Deux pull requests de larp que VODKA reprend à sa façon (#3858, #3863) s'appliquent, elles, telles quelles sur larp 1.3.0 : elles sont prises à la source. Aucune reprise ne touche `larp-shader` : **pas de recompilation du cache de pipelines**. Rien n'est mesuré en jeu : les gains ci-dessous sont ceux annoncés, sur d'autres machines, à vérifier ici.
+
+### Processeur
+
+| Commit | Reprise | Origine | Pour la couper | Annoncé |
+|---|---|---|---|---|
+| `Attente des fences…` | La fonction du jeu qui attend une fence en tournant en boucle dort dans `WaitOnAddress`, réveillée par le signal de la fence ; délai de sécurité 25 ms (`LARP_FENCE_WAIT_MS`). | larpcity/larp#4477 via VODKA 0.5.0 (`apps/larp/src/hooks.rs`), délai de 0.5.1 (#5602) | `fencewait=0` en direct, `LARP_OPT_FENCE_WAIT=0` au lancement | fait partie du « +27 % en ville » de la 0.5.0 (pas chiffré à part) |
+| `Densité de la foule…` | F10 > Image : « Crowd density » et « Traffic density », 0 à 150 % de ce que le jeu met dans les rues, en cours de partie. | VODKA 0.5.0 (`population.rs`, larpcity #2563 d'après sa note) | laisser à 100 % (défaut) ; `crowd_density`, `traffic_density` dans `settings.ini` ou `LARP_CROWD_DENSITY`, `LARP_TRAFFIC_DENSITY` | « pour soulager le processeur en ville » (pas chiffré) |
+| `Vues d'une liste réutilisées…` | Une liste qui nomme de nouveau le même enregistrement de vue réutilise l'emplacement fait la première fois. Écart : la mémoire est encore rendue lisible à chaque fois (VODKA saute aussi cette étape). | VODKA 0.5.0 (`draw.rs`, `byte_views`, vidé dans `tables_done` depuis leur vague 8) | `byteviews=0` en direct, `GTX10_BYTE_VIEWS=0` | « ~2 500 vues par image évitées » |
+| `Listes de commandes traduites par des fils de larp…` | **Coupé par défaut.** Les appels des listes du jeu ne font que noter leurs arguments ; des fils `larp-list-N` les traduisent ; `auto` essaie les deux façons en cours de partie et garde la meilleure. Les réglages du patch au moment du dessin (meshemu « corner », ombres, ambient, `skip=`) passent par les mêmes fonctions ; le test de couverture des méthodes de liste passe avec le patch. | larpcity/larp PR #3863 (JonasGMorsch, ouverte), appliquée telle quelle ; VODKA en a sa propre version, liée à sa base | absent ou `LARP_DEFER_LISTS=0` (défaut) ; `1` ou `auto` pour l'essayer, au lancement | 15,5 → 36,6 img/s sur un Xeon à cœurs lents, +12 à +18 % sur plusieurs Ryzen, +15 % sur 3900X + 3080 ; **plus lent** sur 5900X + 4090, rien sur 5700G + 3060 ; p99 parfois moins bon |
+
+### Son
+
+Traité au même rang que le processeur. La classe MMCSS « Pro Audio » (#2022) et deux fils XMA (#2458), déjà essayés ici et jugés pires à l'oreille, ne sont pas repris.
+
+| Commit | Reprise | Origine | Pour la couper | Annoncé |
+|---|---|---|---|---|
+| `Nombres dénormaux…` (et `…aussi sur les fils larp-apu et larp-dsp`) | Les fils du jeu, le décodeur XMA et les fils son de larp ramènent les flottants dénormaux à zéro (MXCSR FTZ+DAZ), « comme sur la console » ; une queue de réverbération qui s'éteint ne prend plus la voie lente du processeur. | VODKA 0.4.7–0.5.0 (`placement.rs`), de la suite son de GIMZZY | `LARP_DENORMALS=keep` (au lancement seulement) | contre les grésillements (pas chiffré) |
+| `Son XMA : décodage d'avance…` | `xmalead` : chaque voix décodée d'avance (60 ms), et l'anneau rempli aussitôt que le mélangeur lit ; `xmahold` : une voix à sec garde son décodeur 50 ms au cas où le jeu la remplit. **Actif par défaut.** | VODKA (`audio.rs`, `LARP_AUDIO_BUFFER_MS`, `LARP_XMA_HOLD_MS`), de la suite son de GIMZZY | `xmalead=0` et `xmahold=0` en direct ; `LARP_XMA_LEAD_MS=0`, `LARP_XMA_HOLD_MS=0` | contre les grésillements quand beaucoup de sons partent (pas chiffré) |
+| `Son : fil du décodeur XMA en priorité « la plus haute »…` | Le fil du décodeur XMA passe en HIGHEST par défaut (avant : ABOVE_NORMAL), réglable en cours de partie. | VODKA 0.5.1 (priorités des fils du son) | `xmaprio=1` en direct (ancien réglage), de -2 à 2 ; `LARP_XMA_PRIORITY` au lancement | partie des corrections du son de la 0.5.1 |
+| `Son : tampons des voix XMA réutilisés…` | Les tampons d'une voix XMA arrêtée servent à la suivante (réserve de 256) au lieu d'être rendus puis refaits. | VODKA (`audio.rs`), de la suite son de GIMZZY (« reused buffers ») | `xmapool=0` en direct, `LARP_XMA_POOL=0` | moins d'allocations sur le fil du décodeur (pas chiffré) |
+| `Son : décodage Opus et réverbération DSP sur des fils de larp…` | Le décodage Opus et la convolution de la réverbération quittent le fil son du jeu pour des fils `larp-apu-N` (4 au plus) et `larp-dsp-N` (2 au plus) en HIGHEST ; mêmes résultats, même ordre. **Actif par défaut.** | larpcity/larp PR #3858 (JonasGMorsch, ouverte), appliquée telle quelle ; VODKA 0.4.7 fait de même sur sa base | `LARP_AUDIO_ASYNC=0` au lancement | fil son du jeu de 97 % à 80 % d'un cœur (5900X), de 100 % à ~50 % (Xeon) ; « le hachement sous 30 img/s a disparu » |
+
+Avec la PR #3858, les priorités du son de la 0.5.1 sont toutes là : le mélangeur du jeu garde son `TIME_CRITICAL` (larp 1.3.0 ne bride pas les priorités demandées par le jeu), `larp-apu`, `larp-dsp` et le décodeur XMA en HIGHEST, DirectStorage en `BELOW_NORMAL` (déjà dans larp 1.3.0).
+
+Les clés en direct sont lues dans `ambient-live.txt` comme les autres (`larp_gpu::livetune`) ; le journal confirme (`updated live`). L'attente des fences compte ses cas dans le journal (`title fence waits` : `fast`, `spin`, `slept`, `timed_out`, `title`) : `title` qui monte alors que `fencewait=1`, c'est que le détour rend la main au jeu (cas non pris).
+
+Au passage : les tests de `larp-gpu` ne se compilaient plus depuis le patch (champ `ambient` absent du shader d'essai), réparé dans un commit à part.
+
+**Déjà dans larp 1.3.0, rien à reprendre** : `SetRoot32BitConstants` sur la seule partie changée (`constant_span` de `draw.rs`) ; fils DirectStorage en `BELOW_NORMAL` ; pas de bridage des priorités du jeu.
+
+**Écarté** :
+- `thin::submitted` par lots, nombre de traducteurs, tas « heapfeed » à 8 morceaux et seuil de 2 048 octets : retouches de VODKA sur sa propre version des listes différées et sur un `heapfeed` que larp 1.3.0 n'a pas. La PR #3863 prise à la source suffit pour l'essai.
+- File de calcul asynchrone (activée par défaut chez VODKA) : souvent lente sur Pascal, et absente de larp 1.3.0.
+- `HostHeap::make_from` sans verrou : utile surtout avec plusieurs traducteurs ; à revoir si `LARP_DEFER_LISTS` gagne ici.
+- `mips::submission` une fois par image au lieu d'une fois par envoi (larpcity #3035) : petit, possible plus tard.
+- Passes du compilateur de shaders (OceanDrive `fold_simple_diamonds`, lectures de descripteurs par 4, #3758) : touchent la traduction des shaders, donc tout le cache de pipelines à refaire.
+- Bouclier « 8 Go de mémoire vidéo » (priorités de résidence) : ne vise que les cartes de moins de 10 Go ; la 1080 Ti en a 11 (à revoir pour une 1070 ou 1080).
+- Priorités du compilateur du pilote et des fils « D3D Background Thread », bridage des fils de compilation quand la mémoire validée de Windows manque (#129) : touchent `pipeline/make.rs`, où le patch met déjà en pause les fils de compilation (2 en jeu).
+- Classe MMCSS « Pro Audio » : déjà essayée (#2022), pire à l'oreille ; non reprise.
+- Curseur « Draw distance scale » : le pack a déjà `lod_scale`.
+- DLSS, Streamline, XeSS, Ray Reconstruction, RTX 50, HDR, ultrawide, manettes : rien pour une GTX 10 ou déjà ailleurs.
+
+**Plan de mesure** (le moins de relances possible) :
+1. **Un lancement** du nouvel exe (`C:\Dev\essai-vodka`, avec ses `shader-replace`), sauvegarde en ville. Relever « ms preparing » et img/s (F9, lignes `fps,` du journal) sur une vue fixe en ville, puis sur la même boucle en voiture. Écouter la même série de barrières : le son est réglé « tout actif ».
+2. Dans la même partie, en direct (`ambient-live.txt`), sur la même vue fixe, 3 alternances de ~60 s : `fencewait=0` / `1`, puis `byteviews=0` / `1`. Référence au début et à la fin.
+3. Toujours dans la même partie, F10 : circulation et foule à 100 %, 50 %, 25 % sur la même boucle (gain et aspect des rues).
+4. Toujours en direct, le son, sur la même série de barrières, à l'oreille : `xmalead=0` + `xmahold=0` puis `60` + `50` ; `xmaprio=1` puis `2` ; `xmapool=0` puis `1`.
+5. Ce qui ne change qu'au lancement, avec `outils\campagne.ps1` (2 lancements par réglage, référence comprise) : `LARP_DEFER_LISTS=auto` (le plus prometteur pour le processeur, à juger aussi sur les saccades), puis seulement si utile `LARP_AUDIO_ASYNC=0` et `LARP_DENORMALS=keep`.
+
 ## Lossless Scaling (génération d'images sur une 2e carte)
 
 Profil qui marche : LSFG 3, adaptatif 30, flow scale 100, capture DXGI, génération sur la 2e carte. À 15–22 img/s de base, les mouvements rapides de caméra déforment (il faut 30–40 vraies images/s pour bien faire). Essais possibles : Queue target 1, ou X2 fixe.
