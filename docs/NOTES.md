@@ -156,6 +156,21 @@ Ombres du soleil à 0.58, 60 s chacune, même vue (signature `10-2-13-6`, à ±1
 - `far` : +5 % à 0.58 (+6 à 7 % en natif). `keep=1` et `all` enlèvent encore 200 à 350 draws sans rien gagner : inutile d'aller plus loin que `far`.
 - Un essai `far` de plus a chargé avec une autre vue (signature `12-7-14-4`) : 21,0 img/s, non comparable. Toujours vérifier la signature.
 
+## larp 1.3.1-rc.3 + patch GTX10 + son (#2458, #2022) : premier essai (10/12)
+
+Branche `larp-1.3.1`. Compilé avec `compiler-larp.ps1 -Cpu native` (8 min) ; il faut le DXC de 2025 ou plus récent (`-HV 2021`) : celui du Windows SDK 10.0.19041 ne le connaît pas (`$env:DXC` vers le zip officiel de Microsoft). Les 243 shaders de remplacement sont refaits avec.
+
+- Installation d'essai à part (copie du dossier de jeu, sans `cache\` sauf `created-pipelines.bin`, `created-shaders.bin`, `drawn-pipelines.txt`, `quad-pipelines.txt`) ; `Jouer-GTX10.cmd precompile` : **89 482 pipelines en 26 min** (6 fils au menu). Lent tant que les shaders se retraduisent (~150 pipelines/min les 13 premières minutes), puis 87 000 → 14 000 en 8 min.
+- Images par seconde, 0.58 « balanced », `GTX10_OMBRES=far`, même sauvegarde et même vue (signature `10-2-13-6`) :
+
+| Version | img/s (min) | draws | carte | p99 |
+|---|---|---|---|---|
+| 1.2.6-rc.1 (pack actuel, 2 essais) | 19,7 (18,2) / 19,9 (18,3) | 4178 / 4326 | 93 / 91 % | 85 / 86 ms |
+| 1.3.1-rc.3 (3 essais) | 20,0 (18,8) / 20,3 (18,5) / 19,2 (18,0) | 4231 / 4284 / 4399 | 91 / 90 / 91 % | 94 / 84 / 95 ms |
+
+- **Pas de gain d'img/s** (19,8 en moyenne des deux côtés) : la carte reste le plafond ; le travail processeur que 1.3.x allège n'était pas ce qui limitait. Image correcte sur la vue de test.
+- Son : les fils du son du jeu et les 2 fils du décodeur XMA sont bien dans la classe « Pro Audio » (log : `sound class ... class=true`, `XMA decoder: threads ... classed=true`). Effet sur le crépitement : à juger à l'oreille (série de barrières en voiture).
+
 ## larp 1.3.0 et 1.3.1-rc.3 : ce que le pack y gagnerait (lu le 10/12, rien de mesuré)
 
 Le pack est bâti sur larp 1.2.6-rc.1 (commit amont `6e1c82a2`). Depuis : 87 commits jusqu'à `v1.3.1-rc.3` (9/12, encore en test). Ce qui touche un joueur du pack :
