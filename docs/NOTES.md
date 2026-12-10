@@ -156,6 +156,17 @@ Ombres du soleil à 0.58, 60 s chacune, même vue (signature `10-2-13-6`, à ±1
 - `far` : +5 % à 0.58 (+6 à 7 % en natif). `keep=1` et `all` enlèvent encore 200 à 350 draws sans rien gagner : inutile d'aller plus loin que `far`.
 - Un essai `far` de plus a chargé avec une autre vue (signature `12-7-14-4`) : 21,0 img/s, non comparable. Toujours vérifier la signature.
 
+## larp 1.3.0 + patch GTX10 : portage (10/12)
+
+Branche `larp-1.3.0` : base stable, le patch GTX10 seul (aucune correction du son, pas de ligne de mesure du décodeur XMA).
+
+- `larp-1.3.0-origine` = `e8904e6` + sources de larp **v1.3.0** telles quelles (commit amont `f2d29fea`, 9/12). Mêmes deux écarts qu'aux imports précédents, dus à la copie sous Windows : `issue-triage.yml` ramené en fins de ligne LF, `check-d3d12ma-gnu.sh` sans le bit d'exécution.
+- Fusion de `main` : **deux conflits**, réglés en gardant les deux côtés : `draw.rs` (compteurs du substitut ; `names_the_same`, `sized_for`, `vertices_fit` de larp), `host.rs` (`fill_line()` de larp puis `shadow_line()` du patch). `pipeline/make.rs` n'a pas changé entre 1.2.6-rc.1 et 1.3.0 : la mise en pause des fils de compilation s'applique telle quelle (la libération des shaders d'un fil qui s'arrête, #4434, n'arrive qu'en 1.3.1).
+- Patch porté : 22 fichiers, +3 420 / -38 lignes, exactement le même relevé que sur `main`.
+- Compilation `compiler-larp.ps1 -Cpu native` (DXC de 2025) : 7,2 min, sans erreur ; 243 shaders de remplacement refaits.
+- Tests : `larp-formats` 53 réussis ; `larp-hle` 311 réussis (avec `--features larp-shader/host`) ; `larp-shader` 55 réussis hors tests sur la carte (`--skip gpu`). Les tests `gpu` de `larp-shader` plantent (accès mémoire) au premier programme mesh : probablement la carte sans mesh shaders, rien à voir avec le portage. Deux défauts du patch lui-même, déjà là sur `main`, laissés tels quels : sans `--features larp-shader/host`, `larp-gpu` ne compile pas hors de l'exe (`cannot find host in emit`, choix de la carte) ; ses tests ne compilent pas (`missing field ambient` dans un test de `make.rs`).
+- Reste : l'essai en jeu (avec l'accord du joueur). Le format de clé du cache change en 1.3.0 : refaire le cache de pipelines (~26 min avec `Jouer-GTX10.cmd precompile`, mesuré sur 1.3.1-rc.3).
+
 ## larp 1.3.0 et 1.3.1-rc.3 : ce que le pack y gagnerait (lu le 10/12, rien de mesuré)
 
 Le pack est bâti sur larp 1.2.6-rc.1 (commit amont `6e1c82a2`). Depuis : 87 commits jusqu'à `v1.3.1-rc.3` (9/12, encore en test). Ce qui touche un joueur du pack :
