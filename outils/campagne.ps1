@@ -48,14 +48,16 @@ function Shot($name) {
   $b = New-Object Drawing.Bitmap $r.Width, $r.Height; $g = [Drawing.Graphics]::FromImage($b); $g.CopyFromScreen($r.X, $r.Y, 0, 0, $b.Size); $g.Dispose()
   $w = 1280; $h = [int]($r.Height * $w / $r.Width)
   $small = New-Object Drawing.Bitmap $w, $h; $g = [Drawing.Graphics]::FromImage($small); $g.DrawImage($b, 0, 0, $w, $h); $g.Dispose()
+  $sig = foreach ($q in @(@(200, 400), @(610, 300), @(700, 480), @(920, 350))) { $s = 0; for ($x = 0; $x -lt 16; $x += 4) { for ($y = 0; $y -lt 16; $y += 4) { $px = $small.GetPixel($q[0] + $x, $q[1] + $y); $s += $px.R + $px.G + $px.B } }; [int]($s / 48 / 16) }
   $small.Save("$Sortie\$name.png", [Drawing.Imaging.ImageFormat]::Png); $b.Dispose(); $small.Dispose()
+  $sig -join '-'
 }
 function Set-Config($kv) {
   # settings.ini : echelle imposee + cles de l'essai avant [picture] ; config-gtx10.cmd : clavier-souris + cles GTX10_*.
   $lines = @($iniRef -split "`r?`n"); $extra = @("upscaler_mode = $Echelle")
   $c = @($cfgRef -split "`r?`n" | Where-Object { $_ -and $_ -notmatch 'GTX10_MANETTE=|GTX10_OMBRES=|LARP_CARD_TIMES' }) + 'set "GTX10_MANETTE=0"'
   foreach ($p in ($kv -split ';' | Where-Object { $_ })) { $k, $v = $p.Split('=', 2)
-    if ($k -like 'GTX10_*' -or $k -like 'LARP_*') { $c += "set `"$k=$v`"" } else { $extra += "$k = $v" } }
+    if ($k -like 'GTX10_*' -or $k -like 'LARP_*') { $c += "set `"$k=$v`"" } elseif ($k -eq 'upscaler_mode') { $extra[0] = "upscaler_mode = $v" } else { $extra += "$k = $v" } }
   $keys = $extra | ForEach-Object { ($_ -split '=')[0].Trim() }
   $lines = @($lines | Where-Object { $k = ($_ -split '=')[0].Trim(); $k -notin $keys })
   $i = [array]::IndexOf($lines, '[picture]'); if ($i -lt 0) { $i = $lines.Count }
@@ -89,11 +91,11 @@ function Run($name, $kv) {
   $p99 = @($lines | Where-Object { $_ -match 'times between presents' } | Select-Object -Last ([math]::Max(1, $m.Count)) | ForEach-Object { if ($_ -match '99th ([\d.]+)') { [double]$matches[1] } })
   $vram = @($lines | Where-Object { $_ -match "the card's own in use (\d+) MB" } | Select-Object -Last 1 | ForEach-Object { [int]$matches[1] })
   $set = ($lines | Where-Object { $_ -match 'is not a value of|unknown key' } | Select-Object -First 2) -join ' / '
-  Shot $name
+  $vue = Shot $name
   $alive = [bool](Get-Process larp -ErrorAction SilentlyContinue)
   [pscustomobject]@{ nom = $name; etat = $(if ($alive) { 'ok' } else { 'plante (mesure)' }); n = $m.Count
     fps = [math]::Round((($m | Measure-Object fps -Average).Average), 2); fps_med = (Med $m.fps); fps_min = ($m | Measure-Object fps -Minimum).Minimum
-    draws = (Med $m.draws); carte = (Med $m.busy); p99 = (Med $p99); vram = $(if ($vram.Count) { $vram[0] } else { 0 }); charge_s = $charge; avert = $set; log = (Split-Path $log -Leaf); cles = $kv }
+    draws = (Med $m.draws); carte = (Med $m.busy); p99 = (Med $p99); vram = $(if ($vram.Count) { $vram[0] } else { 0 }); charge_s = $charge; avert = $set; vue = $vue; log = (Split-Path $log -Leaf); cles = $kv }
 }
 try {
   foreach ($c in $Configs) {

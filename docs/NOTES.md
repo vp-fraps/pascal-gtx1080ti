@@ -106,7 +106,7 @@ Leur patch fusionné au nôtre (dépôt local, branches « gtx10 », « darner �
 
 | Essai | img/s | draws | Valeur du jeu avant |
 |---|---|---|---|
-| référence (3 fois) | 13,3 / 13,8 / 14,0 | 4934 / 5016 / 4894 | |
+| référence (4 fois) | 13,3 / 13,8 / 14,0 / 14,1 | 4934 / 5016 / 4894 / 4958 | |
 | `object_detail_distance = 0.5` | 14,4 | 4743 | 1 |
 | `object_detail_distance = 0.25` | 14,1 | 4871 | 1 |
 | `grass_lod = 0.25` | 14,0 | 4771 | 0.8 |
@@ -115,11 +115,24 @@ Leur patch fusionné au nôtre (dépôt local, branches « gtx10 », « darner �
 | `ssro_sample_count = 1`, `directional_screen_space_shadow_quality = 0`, `world_height_shadow_quality = 0` | 14,1 | 4869 | 2, 0, 0 |
 | `shadow_grass_shadows = low`, `shadow_long_shadows = off`, `shadow_particle_shadows = off`, `imposter_quality = low` | 14,0 | 4720 | low, off, on, low |
 | `vehicle_hd_count = 1` | 14,0 | 4795 | 0 |
-| `GTX10_OMBRES=far` | 14,9 | 4208 | (caméra différente sur cet essai : à refaire) |
+| `GTX10_OMBRES=far` (3 fois) | 14,9 / 14,7 / 14,7 | 4208 / 4143 / 4157 | |
 
 - Les références bougent de ±0,35 img/s d'un lancement à l'autre (les véhicules garés changent à chaque chargement). **Aucun de ces réglages du jeu ne sort du bruit**, et le nombre de draws ne bouge pas : le log confirme pourtant que chaque valeur est posée (« ours put in »). Plusieurs étaient déjà au plus bas dans le jeu. Piste fermée pour cette vue ; à refaire en roulant si on veut en être sûr (herbe, distance de détail).
-- `GTX10_OMBRES=far` : ~600 à 700 draws en moins, comme mesuré le 8/12, mais la caméra n'était pas celle des références sur cet essai : le chiffre d'img/s n'est pas comparable.
-- Temps de carte en natif (`LARP_CARD_TIMES=1`) : ~82 ms par image répartis sur ~1 500 sortes de travaux, le plus lourd à 2 ms : pas de programme unique à sauter. À 0.4 : ~53 ms, dont ~19 ms « between lists » (la carte attend les soumissions) : c'est là que des réglages côté processeur (`LARP_CORES=title` sur 14 cœurs et plus, `LARP_REFLEX_SLEEP=0`, `LARP_WAIT_SPIN_US=50`) pourraient compter. Non mesurés.
+- **`GTX10_OMBRES=far` : +6 à 7 % en natif** (14,8 contre 13,8 en moyenne), ~800 draws en moins, très régulier d'un essai à l'autre (2 des 3 essais refaits avec la caméra des références, vérifiée par la « signature » de la capture). Plus que les +2 à 5 % mesurés à 0.4 le 8/12. Candidat pour être activé par défaut.
+- Temps de carte en natif (`LARP_CARD_TIMES=1`) : ~82 ms par image répartis sur ~1 500 sortes de travaux, le plus lourd à 2 ms : pas de programme unique à sauter. À 0.4 : ~53 ms, dont ~19 ms « between lists » (la carte attend les soumissions) : c'est là que des réglages côté processeur (`LARP_CORES=title` sur 14 cœurs et plus, `LARP_REFLEX_SLEEP=0`, `LARP_WAIT_SPIN_US=50`) pourraient compter. Mesurés ci-dessous.
+
+Même vue à 0.5 (`upscaler_mode = performance`, rendu 960x544), processeur à 14 cœurs ou plus (le log confirme chaque réglage) :
+
+| Essai | img/s | min | carte |
+|---|---|---|---|
+| référence (3 fois) | 20,3 / 20,3 / 20,4 | 18,8 / 18,7 / 19,5 | 90–91 % |
+| `LARP_CORES=title` (« a console processor is a host core ») | 20,1 | 19,6 | 88 % |
+| `LARP_REFLEX_SLEEP=0` | 20,3 | 19,2 | 90 % |
+| `LARP_WAIT_SPIN_US=50` | 20,9 | 19,5 | 90 % |
+| les trois | 20,4 | 20,0 | 89 % |
+
+- Aucun gain d'img/s : les réglages de placement et d'attente des fils ne déplacent pas le plafond, même quand la carte n'est qu'à 90 %. Les trois ensemble donnent le meilleur minimum (20,0), sur un seul essai.
+- Natif → 0.5 : 13,8 → 20,3 img/s (+47 %) sur cette carte : la résolution reste le premier levier, loin devant le reste.
 
 ## Lossless Scaling (génération d'images sur une 2e carte)
 
