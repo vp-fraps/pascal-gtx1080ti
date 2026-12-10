@@ -135,4 +135,5 @@ pub const SWITCHES: &[&str] = &[
     "LARP_SHADER_DIAMONDS",
     "LARP_SHADER_LOOP_LIMIT",
     "LARP_SHADER_OPT",
+    "LARP_SHADER_RAW_LOADS",
 ];
