@@ -100,7 +100,7 @@ Leur patch fusionné au nôtre (dépôt local, branches « gtx10 », « darner �
 - **Saccades** : nos gels venaient de meshemu, qui compilait sur le thread de rendu les pipelines dont la conversion (en arrière-plan) arrivait en cours de jeu : 60 à 875 ms chacun, souvent plusieurs dans la même image. Ils sont maintenant compilés par un thread à part (`BuildLater` dans `proxy.cpp`) ; le draw attend sa conversion comme avant. Premier essai : 169 compilations tardives, toutes hors du rendu. `meshemu\sync-build.txt` remet l'ancien comportement (pour comparer).
 - Plantages de la soirée (RAM instable, BSOD le même jour) : 3 sur 12 lancements des variantes hybrides (pilote 0xc0000409, carte bloquée au chargement, tas corrompu dans larp à la création des pipelines), 0 sur 2 pour eux, 0 sur 2 pour le pack, 1 sur 5 pour notre build final (ci-dessus). Rien de concluant tant que la RAM n'est pas réglée ; à refaire ensuite (piste si ça reste : moins de compilations du pilote en parallèle, meshemu en ajoute une par pipeline mesh).
 
-## Réglages « non testés » du jeu : campagne du 10/12 (GTX 1080 Ti, natif)
+## Réglages « non testés » du jeu : campagne du 10/12 (natif)
 
 `outils\campagne.ps1` : pour chaque essai, remet la même sauvegarde, écrit les clés dans `settings.ini` (ou `config-gtx10.cmd` pour `GTX10_*` / `LARP_*`), lance le jeu, passe le sélecteur de profil, pose 30 s puis relève 60 s de lignes « fps » du log, capture l'écran, ferme. Vue : personnage immobile au chargement (parking d'une supérette, de jour). Pack v1.2, larp 1.2.6-rc.1, sortie 1920x1080, `upscaler_mode = native`, sans génération d'images.
 
