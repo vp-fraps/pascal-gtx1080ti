@@ -1,5 +1,5 @@
 //! Switches of the reprises from VODKA (skuza-oss/vodka, GPL-3.0-or-later)
-//! that can change while the title runs: each has its variable, read at
+//! and from other forks of larp that can change while the title runs: each has its variable, read at
 //! start, and its key in the `LARP_AMBIENT_LIVE` file (`crate::ambient`),
 //! read again whenever the file changes. To compare with and without in
 //! one session, without a restart.
@@ -47,6 +47,7 @@ pub(crate) fn set_live(key: &str, value: &str) {
             cell.store(ms.min(most), Ordering::Relaxed);
             tracing::info!(key, ms = ms.min(most), "XMA decoding: updated live");
         }
+        "bgcut" => crate::background::live(value != "0"),
         _ => {}
     }
 }
