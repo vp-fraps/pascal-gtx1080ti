@@ -63,6 +63,11 @@ pub(crate) fn set_live(key: &str, value: &str) {
             split_late_cell().store(on, Ordering::Relaxed);
             tracing::info!(on, "large late submissions split into closed groups sent one after the other: updated live");
         }
+        "onelockbind" => {
+            let on = value != "0";
+            one_lock_bind_cell().store(on, Ordering::Relaxed);
+            tracing::info!(on, "a bound pipeline and its root signature kept under one lock: updated live");
+        }
         "tilesbarrier" => {
             let on = value != "0";
             tiles_barrier_cell().store(on, Ordering::Relaxed);
@@ -207,4 +212,18 @@ fn split_late_cell() -> &'static AtomicBool {
 /// PR #3326): off unless `LARP_SPLIT_LATE=1`, or `splitlate=1` live.
 pub(crate) fn split_late() -> bool {
     split_late_cell().load(Ordering::Relaxed)
+}
+
+fn one_lock_bind_cell() -> &'static AtomicBool {
+    static ON: OnceLock<AtomicBool> = OnceLock::new();
+    off_by_default(&ON, "LARP_ONE_LOCK_BIND", "a bound pipeline and its root signature kept under one lock")
+}
+
+/// Whether `crate::draw`'s bind keeps a pipeline and its root signature
+/// under one lock of the list, naming the pipeline for the reports only at
+/// its first bind (`crate::host::HostList::keep_pipeline`, larpcity/larp
+/// PR #2416), instead of three locks at every change of pipeline: off
+/// unless `LARP_ONE_LOCK_BIND=1`, or `onelockbind=1` live.
+pub(crate) fn one_lock_bind() -> bool {
+    one_lock_bind_cell().load(Ordering::Relaxed)
 }
