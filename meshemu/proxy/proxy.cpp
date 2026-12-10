@@ -703,6 +703,10 @@ static std::atomic<int> g_cornerSync{0};                    // meshemu\corner-sy
 // cache\ as before otherwise (the set's converter leaves out what it could not show equal to the plain one).
 // Written once, before any pipeline is made.
 static std::wstring g_cornerSet;
+// meshemu\corner-max-groups.txt (a number, test): a direct dispatch of more groups than that is drawn the
+// v10 way, compute pass and indexed draw, where a vertex shared by several triangles is computed once; the
+// corner draw computes it once per triangle corner but needs no pass. 0: every direct dispatch as corners.
+static std::atomic<UINT> g_cornerMaxGroups{0};
 // meshemu\skip-slow.txt: draws of pipelines whose mesh shader only converts to the slow path (the whole
 // group in a compute pass, vertices through scratch) are dropped; VS-mode conversions still draw.
 static std::atomic<bool> g_skipSlow{false};
@@ -770,6 +774,14 @@ static void LoadSkipList() {
         }
     }
     g_corner = GetFileAttributesW((g_dir + L"corner.txt").c_str()) != INVALID_FILE_ATTRIBUTES;
+    if (FILE* f = _wfopen((g_dir + L"corner-max-groups.txt").c_str(), L"rb")) {
+        unsigned v = 0;
+        if (fscanf(f, "%u", &v) != 1) v = 0;
+        fclose(f);
+        g_cornerMaxGroups = v;
+        if (v)
+            Log("corner draws: direct dispatches of more than %u groups go the compute way (corner-max-groups.txt)", v);
+    }
     g_cornerNoDirect = GetFileAttributesW((g_dir + L"corner-nodirect.txt").c_str()) != INVALID_FILE_ATTRIBUTES;
     g_syncBuild = GetFileAttributesW((g_dir + L"sync-build.txt").c_str()) != INVALID_FILE_ATTRIBUTES;
     if (g_syncBuild) Log("late pipeline builds on the drawing thread (sync-build.txt)");
@@ -2317,6 +2329,8 @@ static std::atomic<uint64_t> g_cornerDirect{0}, g_cornerIndirect{0}, g_cornerSki
 // indirect ones are only on the card), and indirect draws that differ from the one before only by their
 // record: same pipeline still in place, no root argument call since, the next record of the same buffer.
 static std::atomic<uint64_t> g_cornerBinds{0}, g_cornerDirectGroups{0}, g_cornerSameState{0}, g_cornerNextRecord{0};
+// The direct draws by size: up to 4 groups, 5 to 16, 17 to 64, more; and the groups of each class.
+static std::atomic<uint64_t> g_cornerBySize[4], g_cornerGroupsBySize[4];
 
 static EmuPso* CurEmu(ClState* s) {
     if (!s->emuKnown) {
@@ -2356,6 +2370,12 @@ static void CornerCount(std::atomic<uint64_t>& which) {
             "ones, %llu with the pipeline and root arguments of the one before, %llu of those on the next record",
             (unsigned long long)g_cornerBinds.load(), (unsigned long long)g_cornerDirectGroups.load(),
             (unsigned long long)g_cornerSameState.load(), (unsigned long long)g_cornerNextRecord.load());
+        Log("corner draws, direct ones by size (draws/groups): up to 4 groups %llu/%llu, 5-16 %llu/%llu, 17-64 "
+            "%llu/%llu, more %llu/%llu",
+            (unsigned long long)g_cornerBySize[0].load(), (unsigned long long)g_cornerGroupsBySize[0].load(),
+            (unsigned long long)g_cornerBySize[1].load(), (unsigned long long)g_cornerGroupsBySize[1].load(),
+            (unsigned long long)g_cornerBySize[2].load(), (unsigned long long)g_cornerGroupsBySize[2].load(),
+            (unsigned long long)g_cornerBySize[3].load(), (unsigned long long)g_cornerGroupsBySize[3].load());
         ULONGLONG now = GetTickCount64(), next = g_clsNextLog.load(std::memory_order_relaxed);
         if (now >= next && g_clsNextLog.compare_exchange_strong(next, now + 30000)) ClsLog();
     }
@@ -3115,8 +3135,9 @@ static void STDMETHODCALLTYPE Hk_ClDispatchMesh(List* self, UINT x, UINT y, UINT
     if (s->skip) { g_gp.skipped++; return; }
     if (ShadowSkip(s)) return;
     EmuPso* e = CurEmu(s);
-    if (e && y == 1 && z == 1 && !g_cornerNoDirect.load(std::memory_order_relaxed) && !CornerFiltered(e, false) &&
-        CornerReady(e)) {
+    UINT most = g_cornerMaxGroups.load(std::memory_order_relaxed);
+    if (e && y == 1 && z == 1 && !g_cornerNoDirect.load(std::memory_order_relaxed) && (!most || x <= most) &&
+        !CornerFiltered(e, false) && CornerReady(e)) {
         // One step: three vertices a primitive slot, one instance a group (the game's dispatches are x only).
         if (!x) return;
         FlushIfPending(self, 59);
@@ -3126,6 +3147,9 @@ static void STDMETHODCALLTYPE Hk_ClDispatchMesh(List* self, UINT x, UINT y, UINT
         }
         CornerCount(g_cornerDirect);
         g_cornerDirectGroups.fetch_add(x, std::memory_order_relaxed);
+        int size = x <= 4 ? 0 : x <= 16 ? 1 : x <= 64 ? 2 : 3;
+        g_cornerBySize[size].fetch_add(1, std::memory_order_relaxed);
+        g_cornerGroupsBySize[size].fetch_add(x, std::memory_order_relaxed);
         s->runPso = nullptr;
         ClsCount(e, 0);
         using DrawFn = void(STDMETHODCALLTYPE*)(List*, UINT, UINT, UINT, UINT);
