@@ -69,8 +69,8 @@ set "LARP_DATA_DIR=%LARP_ROOT%\data"
 set "LARP_SHADER_REPLACE=%LARP_ROOT%\bin\shader-replace"
 rem Panneau de performance (F9 le masque / le remet).
 set "LARP_PERF_OVERLAY=1"
-set "LARP_PERF_OVERLAY_CORNER=tr"
-set "LARP_PANEL_CORNER=top-right"
+rem Coin du panneau : pas impose ici, pour qu'on le choisisse dans F10 > HUD et stats > Coin du panneau
+rem (en haut a gauche par defaut ; en haut a droite, il cachait l'argent du jeu).
 set "LARP_PERF_OVERLAY_COMPACT=1"
 rem En jeu, 2 threads de compilation : au-dela, le pilote des GTX 10 a plante (nvwgf2umx.dll).
 rem Pendant l'attente au menu (premier lancement), GTX10_THREADS_MENU (6 ; 2 si ce premier lancement plante).
