@@ -193,6 +193,8 @@ pub fn loop_report() -> bool {
 /// own (`extra_passes`); all unset, the translation is larp 1.3.0's:
 /// - `LARP_SHADER_CFG=1`: the simplification of the control flow
 ///   (`bitcode::opt::CFG`, larpcity/larp #3758).
+/// - `LARP_SHADER_DIAMONDS=1`: small pure diamonds made `select`s
+///   (`bitcode::opt::DIAMONDS`, from the VODKA fork).
 ///
 /// Part of the translation: the shader cache keys on it (`larp-gpu`'s
 /// does).
@@ -200,34 +202,40 @@ pub fn shader_opt() -> u32 {
     static PASSES: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *PASSES.get_or_init(|| {
         parse_shader_opt(std::env::var("LARP_SHADER_OPT").ok().as_deref())
-            | extra_passes(std::env::var("LARP_SHADER_CFG").ok().as_deref())
+            | extra_passes(|name| std::env::var(name).ok())
     })
 }
 
-/// The passes outside [`bitcode::opt::ALL`] their switches turn on: `1`,
-/// `on`, `true` or `yes`; none for anything else.
-fn extra_passes(cfg: Option<&str>) -> u32 {
-    let on = |v: Option<&str>| {
-        v.map(str::trim)
-            .is_some_and(|v| ["1", "on", "true", "yes"].iter().any(|w| v.eq_ignore_ascii_case(w)))
+/// The switches of the passes outside [`bitcode::opt::ALL`], each with its
+/// pass bits (all of them in `crate::SWITCHES`).
+pub(crate) const EXTRA_SWITCHES: &[(&str, u32)] =
+    &[("LARP_SHADER_CFG", bitcode::opt::CFG), ("LARP_SHADER_DIAMONDS", bitcode::opt::DIAMONDS)];
+
+/// The passes outside [`bitcode::opt::ALL`] their switches turn on (`var`
+/// reads one): `1`, `on`, `true` or `yes`; none for anything else.
+fn extra_passes(var: impl Fn(&str) -> Option<String>) -> u32 {
+    let on = |v: Option<String>| {
+        v.is_some_and(|v| ["1", "on", "true", "yes"].iter().any(|w| v.trim().eq_ignore_ascii_case(w)))
     };
-    let mut passes = 0;
-    if on(cfg) {
-        passes |= bitcode::opt::CFG;
-    }
-    passes
+    EXTRA_SWITCHES.iter().filter(|(name, _)| on(var(name))).fold(0, |passes, (_, bits)| passes | bits)
 }
 
 #[cfg(test)]
 #[test]
-fn shader_cfg_is_off_unless_asked() {
-    assert_eq!(parse_shader_opt(None) & bitcode::opt::CFG, 0);
-    assert_eq!(parse_shader_opt(Some("0xff")) & bitcode::opt::CFG, 0);
+fn extra_passes_are_off_unless_asked() {
+    let extra = EXTRA_SWITCHES.iter().fold(0, |all, (_, bits)| all | bits);
+    assert_eq!(extra & bitcode::opt::ALL, 0, "an extra pass is on by default");
+    assert_eq!(parse_shader_opt(Some("0xffffffff")) & extra, 0);
+    for (name, _) in EXTRA_SWITCHES {
+        assert!(crate::SWITCHES.contains(name), "{name} is not keyed by the shader cache");
+    }
     for off in [None, Some(""), Some("0"), Some("off"), Some("2")] {
-        assert_eq!(extra_passes(off), 0, "{off:?}");
+        assert_eq!(extra_passes(|_| off.map(str::to_owned)), 0, "{off:?}");
     }
     for on in ["1", " on", "TRUE", "yes\r\n"] {
-        assert_eq!(extra_passes(Some(on)), bitcode::opt::CFG, "{on:?}");
+        for &(name, bits) in EXTRA_SWITCHES {
+            assert_eq!(extra_passes(|n| (n == name).then(|| on.to_owned())), bits, "{name}={on:?}");
+        }
     }
 }
 
