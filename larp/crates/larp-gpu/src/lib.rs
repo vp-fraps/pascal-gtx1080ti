@@ -17,6 +17,7 @@
 
 mod submitzones;
 mod background;
+mod submitahead;
 pub mod framewaits;
 #[cfg(feature = "aftermath")]
 mod aftermath;
