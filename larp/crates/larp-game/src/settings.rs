@@ -64,6 +64,11 @@ pub enum Target {
     /// `width_at`, the height at `height_at`. Its choices' values are
     /// [`size`]'s.
     OutputSize { width_at: usize, height_at: usize },
+    /// People in the street, a multiplier of the title's density
+    /// (`larp_hle::population`, taken from VODKA 0.5.0): 0 to 1.5.
+    CrowdDensity,
+    /// Cars on the roads and parked, the same way: 0 to 1.5.
+    TrafficDensity,
 }
 
 impl Target {
@@ -86,6 +91,7 @@ impl Target {
             Target::NvapiCvv => Some("off"),
             Target::Language => Some("auto"),
             Target::FirstPerson => Some("off"),
+            Target::CrowdDensity | Target::TrafficDensity => Some("100%"),
         }
     }
 
@@ -106,6 +112,8 @@ impl Target {
             | Target::TextureDetail
             | Target::NvapiCvv
             | Target::FirstPerson
+            | Target::CrowdDensity
+            | Target::TrafficDensity
             | Target::Language => false,
         }
     }
@@ -192,6 +200,20 @@ const SWITCH: &[Choice] = &[c("off", 0.0), c("on", 1.0)];
 /// The title's quality levels (its enum table 0x146D70D18 also has
 /// Custom 4 and Special 5, which are not offered).
 const QUALITY: &[Choice] = &[c("low", 0.0), c("medium", 1.0), c("high", 2.0), c("ultra", 3.0)];
+/// [`Target::CrowdDensity`] and [`Target::TrafficDensity`] (VODKA 0.5.0's).
+const DENSITY: &[Choice] = &[
+    c("0%", 0.0),
+    c("10%", 0.10),
+    c("25%", 0.25),
+    c("40%", 0.40),
+    c("50%", 0.50),
+    c("65%", 0.65),
+    c("75%", 0.75),
+    c("85%", 0.85),
+    c("100%", 1.0),
+    c("125%", 1.25),
+    c("150%", 1.50),
+];
 
 const fn field(at: usize, kind: Kind) -> Target {
     Target::Field { at, kind }
@@ -463,6 +485,26 @@ pub const SETTINGS: &[Setting] = &[
         choices: SWITCH,
         when: When::Now,
         env: Some("LARP_FIRST_PERSON"),
+    },
+    Setting {
+        key: "crowd_density",
+        page: Page::Picture,
+        label: "Crowd density",
+        about: "People in the street, from 0% to 150% of the game's, changed while playing: fewer people, less work for the processor in town. 100%: as the game. Game build 1.0.2.1 only (from VODKA).",
+        target: Target::CrowdDensity,
+        choices: DENSITY,
+        when: When::Now,
+        env: Some("LARP_CROWD_DENSITY"),
+    },
+    Setting {
+        key: "traffic_density",
+        page: Page::Picture,
+        label: "Traffic density",
+        about: "Cars on the roads and parked, from 0% to 150% of the game's, changed while playing: fewer cars, less work for the processor in town. 100%: as the game. Game build 1.0.2.1 only (from VODKA).",
+        target: Target::TrafficDensity,
+        choices: DENSITY,
+        when: When::Now,
+        env: Some("LARP_TRAFFIC_DENSITY"),
     },
     Setting {
         key: "scaling_mode",

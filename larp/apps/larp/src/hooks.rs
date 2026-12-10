@@ -3033,6 +3033,76 @@ extern "system" fn speech_prepare_with_dsp(owner: usize, slot: usize, a3: usize)
     result
 }
 
+static PED_DESIRED_SCALE: AtomicUsize = AtomicUsize::new(0);
+static PED_DENSITY: AtomicUsize = AtomicUsize::new(0);
+static PED_SCENARIO_DENSITY: AtomicUsize = AtomicUsize::new(0);
+static VEHICLE_DENSITY: AtomicUsize = AtomicUsize::new(0);
+static VEHICLE_PARKED_DENSITY: AtomicUsize = AtomicUsize::new(0);
+
+/// The multipliers the density detours read (`larp_hle::population` sets them).
+static CROWD_CAP_SCALE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1.0_f32.to_bits());
+static CROWD_SCALE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1.0_f32.to_bits());
+static TRAFFIC_SCALE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1.0_f32.to_bits());
+
+/// A density getter's detour: the getter as it was (the stack on 16 bytes
+/// at its call, the flags kept), then its `xmm0` times our multiplier.
+macro_rules! density_detour {
+    ($name:ident, $original:ident, $scale:ident) => {
+        #[unsafe(naked)]
+        extern "C" fn $name() {
+            core::arch::naked_asm!(
+                "pushfq",
+                "sub rsp, 0x20",
+                "call qword ptr [rip + {original}]",
+                "vmulss xmm0, xmm0, dword ptr [rip + {scale}]",
+                "add rsp, 0x20",
+                "popfq",
+                "ret",
+                original = sym $original,
+                scale = sym $scale,
+            )
+        }
+    };
+}
+
+density_detour!(ped_desired_scale_detour, PED_DESIRED_SCALE, CROWD_CAP_SCALE);
+density_detour!(ped_density_detour, PED_DENSITY, CROWD_SCALE);
+density_detour!(ped_scenario_density_detour, PED_SCENARIO_DENSITY, CROWD_SCALE);
+density_detour!(vehicle_density_detour, VEHICLE_DENSITY, TRAFFIC_SCALE);
+density_detour!(vehicle_parked_density_detour, VEHICLE_PARKED_DENSITY, TRAFFIC_SCALE);
+
+/// Detours the title's population density getters in the image at `base`,
+/// for the menu's crowd and traffic densities (`larp_hle::population`;
+/// taken from VODKA 0.5.0, `apps/larp/src/hooks.rs` `population`). A group
+/// (people, cars) with a detour not placed stays at the title's density.
+/// Call before the title runs.
+pub fn population(blake3_hex: &str, base: usize) {
+    let Some(p) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.population) else {
+        tracing::warn!("hook: none for this build (population): crowd and traffic densities do nothing");
+        larp_hle::population::mark_hooked(false, false);
+        return;
+    };
+    let place = |name: &str, f: &larp_game::hooks::Function, hook: usize, original: &AtomicUsize| {
+        // SAFETY: the build's entries, compared before the jump is written;
+        // the title has not started yet.
+        match unsafe { larp_loader::detour(base + f.rva, f.entry, f.rip_relative, hook, original) } {
+            Ok(()) => true,
+            Err(error) => {
+                tracing::warn!(%error, "hook: {name} at title+{:#x} not placed", f.rva);
+                false
+            }
+        }
+    };
+    let crowd = place("people's desired scale", &p.ped_desired_scale, ped_desired_scale_detour as *const () as usize, &PED_DESIRED_SCALE)
+        && place("people's density", &p.ped_density, ped_density_detour as *const () as usize, &PED_DENSITY)
+        && place("scenario people's density", &p.ped_scenario_density, ped_scenario_density_detour as *const () as usize, &PED_SCENARIO_DENSITY);
+    let traffic = place("cars' density", &p.vehicle_density, vehicle_density_detour as *const () as usize, &VEHICLE_DENSITY)
+        && place("parked cars' density", &p.vehicle_parked_density, vehicle_parked_density_detour as *const () as usize, &VEHICLE_PARKED_DENSITY);
+    tracing::info!(crowd, traffic, "hook: population densities");
+    larp_hle::population::mark_hooked(crowd, traffic);
+    larp_hle::population::set_hook_targets(&CROWD_CAP_SCALE, &CROWD_SCALE, &TRAFFIC_SCALE);
+}
+
 /// TEMPORARY (phone audio): detours the title's speech line play and its
 /// speech prepares, in a diagnostics build, to log what each line does.
 /// Call before the title runs.
