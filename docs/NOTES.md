@@ -134,6 +134,20 @@ Même vue à 0.5 (`upscaler_mode = performance`, rendu 960x544), processeur à 1
 - Aucun gain d'img/s : les réglages de placement et d'attente des fils ne déplacent pas le plafond, même quand la carte n'est qu'à 90 %. Les trois ensemble donnent le meilleur minimum (20,0), sur un seul essai.
 - Natif → 0.5 : 13,8 → 20,3 img/s (+47 %) sur cette carte : la résolution reste le premier levier, loin devant le reste.
 
+## larp 1.3.0 et 1.3.1-rc.3 : ce que le pack y gagnerait (lu le 10/12, rien de mesuré)
+
+Le pack est bâti sur larp 1.2.6-rc.1 (commit amont `6e1c82a2`). Depuis : 87 commits jusqu'à `v1.3.1-rc.3` (9/12, encore en test). Ce qui touche un joueur du pack :
+
+- **Processeur** : `perf(gpu)` #3986 (tables de descripteurs balayées hors du verrou d'envoi), #2338 et #2226 (moins d'allocations par image). À mesurer là où la carte attend le processeur (0.5 et moins : ~19 ms par image « between lists » chez nous).
+- **Cartes de moins de 10 Go** (GTX 1070, 1080) : correctif de l'effondrement des img/s après 15 à 90 min (#3789, #3949, #4340 ; `LARP_RESIDENCY_ALIAS_POOL`, actif par défaut en 1.3.1-rc.2).
+- **Image** : objets noirs qui clignotent (#433, données périmées dans les pipelines mesh sur NVIDIA) ; ombres du soleil en escalier (#432, #2586).
+- **Chargement** : archives lues ~4 fois plus vite (#3951) ; un même shader n'est plus compilé deux fois (#4434).
+- **Son** : `feat(audio)` contournement de la réverbération côté processeur (#2023). Le crépitement après une heure (#4068) n'est pas corrigé.
+- **Cache de shaders** : le format de clé change en 1.3.0 : tout est retraduit une fois (puis seulement ce qui change d'une version à l'autre).
+- **Pas encore dans une version** : la passe de simplification des shaders traduits (#3758, sur `main`, ~5 300 programmes changés, attend une version à reconstruction complète) : la seule piste amont qui joue sur le temps de la carte.
+
+Coût du passage : le patch GTX10 fait 22 fichiers (+3 420 lignes) ; larp a modifié 13 d'entre eux depuis, dont `host.rs` (463 lignes), `draw.rs` (133), `pipeline/make.rs` (142), `emit/lower.rs` (612), `emit/rayquery.rs` (666). Un report à la main, puis une recompilation complète des pipelines.
+
 ## Lossless Scaling (génération d'images sur une 2e carte)
 
 Profil qui marche : LSFG 3, adaptatif 30, flow scale 100, capture DXGI, génération sur la 2e carte. À 15–22 img/s de base, les mouvements rapides de caméra déforment (il faut 30–40 vraies images/s pour bien faire). Essais possibles : Queue target 1, ou X2 fixe.
