@@ -1753,12 +1753,45 @@ pub fn render_frame_begins() {
 }
 
 /// The frame being recorded: the render thread's ([`RENDER_FRAMES`]) once
-/// its hook has run, else the frames presented so far.
+/// its hook has run, else the frames presented so far. On a thread of ours
+/// that translates a written-down list (`LARP_DEFER_LISTS`), the frame the
+/// title began that list in ([`in_list_frame`]): those threads run behind
+/// the title, and the frame counted when they reach a call may be a later
+/// one (seen 11/12: with the far cascades drawn one frame in 3, a frame's
+/// draws and the passes reading them were split between two turns).
 fn recorded_frame() -> u64 {
+    if let Some(frame) = LIST_FRAME.with(std::cell::Cell::get) {
+        return frame;
+    }
+    frame_now()
+}
+
+/// [`recorded_frame`] on the title's side, as a list begins.
+pub(crate) fn frame_now() -> u64 {
     match RENDER_FRAMES.load(Ordering::Relaxed) {
         0 => crate::queue::presented(),
         frame => frame,
     }
+}
+
+thread_local! {
+    /// The frame of the list this thread translates for the title, if it
+    /// is one of ours (`crate::list::thin`).
+    static LIST_FRAME: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// Runs `work` (a translation of a written-down list) with `frame` as
+/// [`recorded_frame`]: the frame the title began the list in.
+pub(crate) fn in_list_frame<R>(frame: u64, work: impl FnOnce() -> R) -> R {
+    let before = LIST_FRAME.with(|f| f.replace(Some(frame)));
+    struct Back(Option<u64>);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            LIST_FRAME.with(|f| f.set(self.0));
+        }
+    }
+    let _back = Back(before);
+    work()
 }
 
 /// A shadow atlas whose far cells `LARP_SHADOW_FAR_EVERY` has seen drawn

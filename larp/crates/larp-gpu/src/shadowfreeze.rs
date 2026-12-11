@@ -38,7 +38,7 @@
 //! the cascades' draws its frame needs have been recorded (the shadow lists
 //! go before the readers'): its copy goes up ahead of that submission.
 
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 
 use crate::host::HostList;
@@ -64,7 +64,7 @@ mod at {
     /// Readers' views at the submissions of lists that bind them: of a
     /// frame whose far cascades were drawn, changed, left for want of a
     /// drawing, of cascade 0's draw of the frame (both looked for again at
-    /// the next submission), cascade 1 not agreeing, the sun turned, too
+    /// the next submission; counted once a view), cascade 1 not agreeing, the sun turned, too
     /// many frames since the drawing, every far cascade left (no draw
     /// reached it, or a cut), the title's bytes changed meanwhile.
     pub(super) const DRAWN: usize = 4;
@@ -77,17 +77,23 @@ mod at {
     pub(super) const ALL_LEFT: usize = 11;
     pub(super) const UNREAD: usize = 12;
     /// A readers' view met before any draw to the atlas; a drawn frame's
-    /// view whose far cascades' draws are not seen yet.
+    /// view whose far cascades' draws are not seen yet (counted once a
+    /// view).
     pub(super) const NO_ATLAS: usize = 13;
     pub(super) const DRAWN_WAITS: usize = 14;
     /// The changed views' frames since the drawing, summed (their mean in
     /// the line), and the most of them.
     pub(super) const AGES: usize = 15;
     /// Readers' views forgotten (older than the latest `BLOCKS_KEPT`) with
-    /// no submission having dealt with them: of a resting frame, left as
-    /// the title wrote them.
-    pub(super) const NEVER: usize = 16;
-    pub(super) const N: usize = 17;
+    /// no submission having dealt with them, left as the title wrote them:
+    /// of a resting frame whose cascade 0 draw came after its last
+    /// submission (it ran before the frame's shadows); of a drawn frame
+    /// whose far draws never came; of no cascade any draw had (their axes
+    /// in no draw: another light or view than the sun's atlas).
+    pub(super) const NEVER_LATE: usize = 16;
+    pub(super) const NEVER_DRAWN: usize = 17;
+    pub(super) const NEVER_ALIEN: usize = 18;
+    pub(super) const N: usize = 19;
 }
 static COUNTS: [AtomicU64; at::N] = [const { AtomicU64::new(0) }; at::N];
 /// The most frames since the drawing among the changed views (per line).
@@ -193,6 +199,30 @@ struct Block {
     every: u64,
     /// Whether a submission dealt with it for good.
     done: Mutex<bool>,
+    /// Whether a submission looked for what was not there yet (counted
+    /// once).
+    waited: AtomicBool,
+}
+
+impl Block {
+    /// Counts `why` the first time a submission has to wait for it.
+    fn wait(&self, why: usize) {
+        if !self.waited.swap(true, Relaxed) {
+            count(why);
+        }
+    }
+
+    /// Why no submission dealt with it, as it is forgotten.
+    fn never(&self, cells: &[Cell]) -> usize {
+        let axes = axes(&self.words);
+        if !cells.iter().any(|c| c.axes == axes) {
+            at::NEVER_ALIEN
+        } else if self.drawn {
+            at::NEVER_DRAWN
+        } else {
+            at::NEVER_LATE
+        }
+    }
 }
 
 /// Whether `w` (656 bytes) is the readers' view: the cascades' numbers in
@@ -289,10 +319,10 @@ pub(crate) fn seen(list: &HostList, address: u64, size: u32) {
                 if blocks.len() >= BLOCKS_KEPT {
                     let gone = blocks.remove(0);
                     if !*gone.done.lock().unwrap_or_else(|e| e.into_inner()) {
-                        count(at::NEVER);
+                        count(gone.never(&CELLS.lock().unwrap_or_else(|e| e.into_inner())));
                     }
                 }
-                let b = Arc::new(Block { address, words, drawn, frame, every, done: Mutex::new(false) });
+                let b = Arc::new(Block { address, words, drawn, frame, every, done: Mutex::new(false), waited: AtomicBool::new(false) });
                 blocks.push(b.clone());
                 b
             }
@@ -326,7 +356,7 @@ fn submitted(block: &Block, far: usize) {
         // Drawn in this frame: what the next resting frames look up, once
         // a draw to a far cascade of the frame is seen.
         if centres[far..].iter().all(Option::is_none) {
-            count(at::DRAWN_WAITS);
+            block.wait(at::DRAWN_WAITS);
             return;
         }
         *drawing = Some(Drawn {
@@ -340,7 +370,7 @@ fn submitted(block: &Block, far: usize) {
         return;
     }
     let Some(drawn) = drawing.as_ref() else {
-        count(at::NO_DRAWING);
+        block.wait(at::NO_DRAWING);
         return;
     };
     // Its frame's age since the drawing: 1 to `every - 1` as a rule, more
@@ -355,10 +385,14 @@ fn submitted(block: &Block, far: usize) {
     let near = Near { first: centres[0], second: centres[1].filter(|_| far >= 2) };
     let patch = match frozen(w, drawn, near, far) {
         Ok(patch) => patch,
+        Err(at::NO_NEAR) => {
+            // Cascade 0's draw of the frame may come in a later list.
+            block.wait(at::NO_NEAR);
+            return;
+        }
         Err(why) => {
             count(why);
-            // Cascade 0's draw of the frame may come in a later list.
-            *done = why != at::NO_NEAR;
+            *done = true;
             return;
         }
     };
@@ -486,8 +520,8 @@ pub(crate) fn line(frames: f64) {
          of 656 bytes {:.0} (readers' {:.0}); readers' views {:.2} of a drawn frame, {:.2} changed ({:.2} frames after the drawing, {} at most); left: \
          no drawing \
          {:.2}, no cascade 0 draw {:.2}, cascade 1 differs {:.2}, sun turned {:.2}, too old {:.2}, nothing to change \
-         {:.2}, rewritten by the title {:.2}, never dealt with {:.2}; no atlas yet {:.2}; drawn frame waiting for its far \
-         draws {:.2}",
+         {:.2}, rewritten by the title {:.2}; no atlas yet {:.2}; drawn frame waiting for its far draws {:.2}; never dealt \
+         with: cascade 0 drawn after {:.2}, far draws never came {:.2}, of no sun cascade drawn (another view) {:.2}",
         c[at::SEEN_480],
         c[at::CELLS],
         c[at::SEEN_656],
@@ -503,9 +537,11 @@ pub(crate) fn line(frames: f64) {
         c[at::OLD],
         c[at::ALL_LEFT],
         c[at::UNREAD],
-        c[at::NEVER],
         c[at::NO_ATLAS],
-        c[at::DRAWN_WAITS]
+        c[at::DRAWN_WAITS],
+        c[at::NEVER_LATE],
+        c[at::NEVER_DRAWN],
+        c[at::NEVER_ALIEN]
     );
 }
 
