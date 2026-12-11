@@ -4,6 +4,13 @@
 
 Fork de [cicicitroen/pascal-gtx10](https://github.com/cicicitroen/pascal-gtx10), le pack qui rend le jeu jouable avec [larp](https://github.com/larpcity/larp) sur les cartes NVIDIA GTX 10. Ce fork est consacré à la **GTX 1080 Ti** : réglages mesurés sur cette carte, et ce qui les accompagne.
 
+## Installer
+
+Ce fork ne publie pas de pack à lui, ni d'exe à télécharger : **on installe le pack d'origine** ([pas à pas plus bas](#jouer-sans-rien-compiler)), puis on y ajoute ce qu'on veut :
+- **Réglages conseillés seuls** ([plus bas](#réglages-conseillés-sur-gtx-1080-ti)) : `GTX10_OMBRES`, `LARP_REFLEX` et `LARP_ONE_QUEUE` marchent déjà avec le pack d'origine v1.2. Rien à compiler : ajouter les lignes à `config-gtx10.cmd`.
+- **Lanceur** (manette, netteté) : remplacer `C:\Larp\Jouer-GTX10.cmd` par [`jeu/Jouer-GTX10.cmd`](jeu/Jouer-GTX10.cmd), puis supprimer `config-gtx10.cmd` pour que le lanceur repose ses questions.
+- **larp 1.3.0 et le reste** : compiler (`outils/compiler-larp.ps1`, `outils/compiler-meshemu.ps1`, voir [docs/COMPILER.md](docs/COMPILER.md)), puis remplacer `bin\larp.exe`, `bin\d3d12.dll` **et le dossier `bin\shader-replace`** (refait par la compilation dans `larp\target\shader-replace` : celui d'un autre exe fait refuser des programmes du jeu). `outils/paquet.ps1` rassemble le tout. Il faut Rust, les Build Tools C++ de Visual Studio et un DXC récent (Windows SDK 10.0.22621 ou plus ; un SDK plus ancien refuse le HLSL 2021 : poser alors `$env:DXC` vers un [DXC](https://github.com/microsoft/DirectXShaderCompiler/releases) récent). Au premier lancement, larp retraduit ses shaders (environ 7 min) ; les pipelines déjà compilés restent valides.
+
 ## Ce que ce fork ajoute
 
 Tout est dans la branche `main`. Ce qui est neuf par rapport au pack d'origine est **coupé par défaut** et se règle dans `config-gtx10.cmd`, sauf mention.
@@ -13,7 +20,7 @@ Tout est dans la branche `main`. Ce qui est neuf par rapport au pack d'origine e
 - **Netteté de FSR** : `GTX10_NETTETE=0.2` (de `off` à `1`, 0.5 par défaut) pour une image plus douce (proposé au pack d'origine).
 
 **larp 1.3.0** (au lieu de 1.2.6), patch GTX10 porté (proposé au pack d'origine), avec en plus :
-- **Son**, actif par défaut : décodage XMA d'avance, décodeur en priorité haute, Opus et réverbération sur des fils à part (repris de VODKA et de la PR larp #3858) : contre les grésillements quand beaucoup de sons partent.
+- **Son**, actif par défaut : décodage XMA d'avance, décodeur en priorité haute, Opus et réverbération sur des fils à part (repris de VODKA et de la PR larp #3858) : contre les grésillements quand beaucoup de sons partent (proposé au pack d'origine).
 - **Densité de la foule et de la circulation** réglables en jeu (F10), attente des fences par `WaitOnAddress`, nombres dénormaux ramenés à zéro (repris de VODKA).
 - **Une douzaine de réglages à l'essai**, repris d'autres forks et de PR de larp encore ouvertes (listes traduites par des fils, envois découpés, tas de textures gardés…), tous coupés : leurs mesures sont dans [docs/NOTES.md](docs/NOTES.md). Aucun n'apporte de gain mesurable sur une 1080 Ti, sauf les réglages conseillés plus bas.
 - **Trois passes du traducteur de shaders** (`LARP_SHADER_CFG`, `LARP_SHADER_RAW_LOADS`, `LARP_HOST_FLOAT`), coupées : de 0 à +6 %, dans le bruit ou presque ; chacune demande sa propre compilation des pipelines.
@@ -25,13 +32,6 @@ Tout est dans la branche `main`. Ce qui est neuf par rapport au pack d'origine e
 **Branches à l'essai**
 - [`essai-1112`](../../tree/essai-1112) : ombres lointaines redessinées une image sur N (`GTX10_OMBRES_RYTHME`, en cours : elles clignotent quand la caméra bouge), deux arrondis fp16 des shaders (écartés : voitures noires), cinq correctifs de stabilité de larp.
 - [`larp-1.3.1`](../../tree/larp-1.3.1) : le patch GTX10 sur larp 1.3.1-rc.3.
-
-### Installer
-
-Ce fork ne publie pas de pack à lui : **on installe le pack d'origine**, puis :
-- **Réglages conseillés seuls** (ci-dessous) : `GTX10_OMBRES`, `LARP_REFLEX` et `LARP_ONE_QUEUE` marchent déjà avec le pack d'origine v1.2. Rien à compiler : ajouter les lignes à `config-gtx10.cmd`.
-- **Lanceur** (manette, netteté) : remplacer `C:\Larp\Jouer-GTX10.cmd` par [`jeu/Jouer-GTX10.cmd`](jeu/Jouer-GTX10.cmd), puis supprimer `config-gtx10.cmd` pour que le lanceur repose ses questions.
-- **larp 1.3.0 et le reste** : compiler (`outils/compiler-larp.ps1`, `outils/compiler-meshemu.ps1`, voir [docs/COMPILER.md](docs/COMPILER.md)), puis remplacer `bin\larp.exe` et `bin\d3d12.dll`. Au premier lancement, larp retraduit ses shaders (environ 7 min) ; les pipelines déjà compilés restent valides.
 
 ## Réglages conseillés sur GTX 1080 Ti
 

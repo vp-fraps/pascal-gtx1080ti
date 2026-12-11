@@ -4,7 +4,7 @@
 
 - **Rust** via rustup (la version exacte vient de `larp/rust-toolchain.toml`, rustup l'installe seul).
 - **Visual Studio 2022 Build Tools** : charge de travail « Développement Desktop en C++ » (cl, ml64, link).
-- **Windows SDK** 10.0.22621 ou plus récent (dxc.exe, fxc.exe).
+- **Windows SDK** 10.0.22621 ou plus récent (dxc.exe, fxc.exe). Un SDK plus ancien (19041) refuse le HLSL 2021 de larp 1.3 : poser alors `$env:DXC` vers le `dxc.exe` d'une [release de DXC](https://github.com/microsoft/DirectXShaderCompiler/releases).
 - Git.
 
 Cloner le dépôt **hors de ton profil** (ex. `C:\gtx10`) : larp grave le dossier de ses sources dans l'exe ; sous `C:\Users\<toi>` ton nom finirait dedans (le script refuse).
@@ -12,7 +12,7 @@ Cloner le dépôt **hors de ton profil** (ex. `C:\gtx10`) : larp grave le dossie
 ## Commandes
 
 ```powershell
-.\outils\compiler-larp.ps1      # larp.exe -> paquet\bin, et ses shaders de remplacement -> larp\target\shader-replace (5-10 min)
+.\outils\compiler-larp.ps1      # larp.exe -> paquet\bin, et ses shaders de remplacement -> larp\target\shader-replace, à installer avec l'exe (5-10 min)
 .\outils\compiler-meshemu.ps1   # d3d12.dll + meshemu-conv.exe -> paquet\bin
 .\outils\valider-shaders.ps1    # compile a blanc le HLSL de ambient.rs (secondes)
 .\outils\paquet.ps1 -Fsr <dossier FSR 3.1> -MeshemuOutils <dossier tools d'une release meshemu>

@@ -4,6 +4,13 @@
 
 Fork of [cicicitroen/pascal-gtx10](https://github.com/cicicitroen/pascal-gtx10), the pack that makes the game playable with [larp](https://github.com/larpcity/larp) on NVIDIA GTX 10 cards. This fork is about the **GTX 1080 Ti**: settings measured on that card, and what goes with them.
 
+## Install
+
+This fork publishes no pack and no exe to download: **install the original pack** ([step by step below](#play)), then add what you want:
+- **Recommended settings only** ([below](#recommended-settings-on-a-gtx-1080-ti)): `GTX10_OMBRES`, `LARP_REFLEX` and `LARP_ONE_QUEUE` already work with the original pack v1.2. Nothing to build: add the lines to `config-gtx10.cmd`.
+- **Launcher** (gamepad, sharpening): replace `C:\Larp\Jouer-GTX10.cmd` with [`jeu/Jouer-GTX10.cmd`](jeu/Jouer-GTX10.cmd), then delete `config-gtx10.cmd` so the launcher asks its questions again.
+- **larp 1.3.0 and the rest**: build (`outils/compiler-larp.ps1`, `outils/compiler-meshemu.ps1`, see [docs/COMPILER.md](docs/COMPILER.md)), then replace `bin\larp.exe`, `bin\d3d12.dll` **and the `bin\shader-replace` folder** (rebuilt by the build in `larp\target\shader-replace`: another exe's folder makes some game programs refused). `outils/paquet.ps1` gathers it all. You need Rust, the Visual Studio C++ Build Tools and a recent DXC (Windows SDK 10.0.22621 or later; an older SDK rejects HLSL 2021: then point `$env:DXC` to a recent [DXC](https://github.com/microsoft/DirectXShaderCompiler/releases)). On first start larp translates its shaders again (about 7 min); pipelines already compiled stay valid.
+
 ## What this fork adds
 
 Everything is in the `main` branch. What is new compared with the original pack is **off by default** and set in `config-gtx10.cmd`, unless stated.
@@ -13,7 +20,7 @@ Everything is in the `main` branch. What is new compared with the original pack 
 - **FSR sharpening**: `GTX10_NETTETE=0.2` (from `off` to `1`, 0.5 by default) for a softer picture (offered to the original pack).
 
 **larp 1.3.0** (instead of 1.2.6), GTX10 patch ported (offered to the original pack), plus:
-- **Sound**, on by default: XMA decoded ahead, decoder at high priority, Opus and reverb on their own threads (taken from VODKA and larp PR #3858): against crackling when many sounds start.
+- **Sound**, on by default: XMA decoded ahead, decoder at high priority, Opus and reverb on their own threads (taken from VODKA and larp PR #3858): against crackling when many sounds start (proposed to the original pack).
 - **Crowd and traffic density** adjustable in game (F10), fence waits through `WaitOnAddress`, denormals flushed to zero (taken from VODKA).
 - **A dozen trial switches** taken from other forks and from larp PRs still open (lists translated on worker threads, split submissions, empty texture heaps kept…), all off: their measurements are in [docs/NOTES.md](docs/NOTES.md) (in French). None gives a measurable gain on a 1080 Ti, apart from the recommended settings below.
 - **Three shader translator passes** (`LARP_SHADER_CFG`, `LARP_SHADER_RAW_LOADS`, `LARP_HOST_FLOAT`), off: 0 to +6 %, within the noise or nearly; each needs its own pipeline compilation.
@@ -25,13 +32,6 @@ Everything is in the `main` branch. What is new compared with the original pack 
 **Trial branches**
 - [`essai-1112`](../../tree/essai-1112): far shadows redrawn one frame in N (`GTX10_OMBRES_RYTHME`, in progress: they flicker when the camera moves), two fp16 roundings for shaders (dropped: black cars), five larp stability fixes.
 - [`larp-1.3.1`](../../tree/larp-1.3.1): the GTX10 patch on larp 1.3.1-rc.3.
-
-### Install
-
-This fork does not publish a pack of its own: **install the original pack**, then:
-- **Recommended settings only** (below): `GTX10_OMBRES`, `LARP_REFLEX` and `LARP_ONE_QUEUE` already work with the original pack v1.2. Nothing to build: add the lines to `config-gtx10.cmd`.
-- **Launcher** (gamepad, sharpening): replace `C:\Larp\Jouer-GTX10.cmd` with [`jeu/Jouer-GTX10.cmd`](jeu/Jouer-GTX10.cmd), then delete `config-gtx10.cmd` so the launcher asks its questions again.
-- **larp 1.3.0 and the rest**: build (`outils/compiler-larp.ps1`, `outils/compiler-meshemu.ps1`, see [docs/COMPILER.md](docs/COMPILER.md)), then replace `bin\larp.exe` and `bin\d3d12.dll`. On first start larp translates its shaders again (about 7 min); pipelines already compiled stay valid.
 
 ## Recommended settings on a GTX 1080 Ti
 
