@@ -82,9 +82,16 @@ set "LARP_PRELOAD_THREADS=2"
 set "LARP_PRELOAD_THREADS_MENU=%GTX10_THREADS_MENU%"
 rem Un pipeline mesh neuf ne fige plus l'image : l'objet apparait quelques images plus tard.
 set "LARP_ASYNC_MESH=20"
-rem Ombres lointaines du soleil (2 cascades sur 4) sans les objets mesh : +3 %% d'img/s, ombres plus courtes au loin.
-rem Coupe par defaut ; GTX10_OMBRES=far dans config-gtx10.cmd pour l'activer.
+rem Reglages mesures sur GTX 1080 Ti (campagnes du 10 au 11/12), allumes par defaut : ensemble +10 %% d'img/s.
+rem Ombres lointaines du soleil (2 cascades sur 4) sans les objets mesh : +6 a 8 %%, ombres plus courtes au loin.
+rem GTX10_OMBRES=off dans config-gtx10.cmd pour les garder (vide ou absent = far).
+if not defined GTX10_OMBRES set "GTX10_OMBRES=far"
+if /i "%GTX10_OMBRES%"=="off" set "GTX10_OMBRES="
 set "LARP_SKIP_SHADOW_MESH=%GTX10_OMBRES%"
+rem NVIDIA Reflex coupe : +5 %%. LARP_REFLEX=on dans config-gtx10.cmd pour le remettre.
+if not defined LARP_REFLEX set "LARP_REFLEX=off"
+rem Une seule file de commandes pour la carte : +4 a 5 %%. LARP_ONE_QUEUE=0 dans config-gtx10.cmd pour revenir.
+if not defined LARP_ONE_QUEUE set "LARP_ONE_QUEUE=1"
 if /i "%~1"=="precompile" set "LARP_PRELOAD=1"
 if /i "%~1"=="dred" set "LARP_D3D12_DRED=1"
 rem Lumiere indirecte de substitution (sans RT materiel, les interieurs seraient noirs). Reglages en direct dans
@@ -173,8 +180,8 @@ if errorlevel 2 ( set "MANETTE=1" ) else ( set "MANETTE=0" )
   echo set "GTX10_CARTE=GTX 10"
   echo rem Threads de compilation au premier lancement : 2 si celui-ci plante / 2 if the first start crashes.
   echo set "GTX10_THREADS_MENU=6"
-  echo rem Ombres lointaines du soleil sans les objets mesh, +3 %% d'img/s / far sun shadows without mesh objects, +3 %% fps: far
-  echo set "GTX10_OMBRES="
+  echo rem Ombres lointaines du soleil sans les objets mesh, +6 a 8 %% d'img/s ^(off pour les garder^) / far sun shadows without mesh objects, +6-8 %% fps ^(off to keep them^)
+  echo set "GTX10_OMBRES=far"
 )
 echo %Q_FAIT%
 exit /b 0

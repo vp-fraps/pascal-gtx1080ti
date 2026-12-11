@@ -9,7 +9,7 @@ Fork of [cicicitroen/pascal-gtx10](https://github.com/cicicitroen/pascal-gtx10),
 **Ready-to-use package** (larp 1.3.0 with the sound fix, the launcher and the rest): in this fork's [Releases](../../releases), with its SHA-256. It goes on top of larp 1.3.0; the release page gives the steps. Built from `main` by `outils/paquet.ps1`, measured on a GTX 1080 Ti only.
 
 Without it, start from the original pack ([step by step below](#play)) and add what you want:
-- **Recommended settings only** ([below](#recommended-settings-on-a-gtx-1080-ti)): `GTX10_OMBRES`, `LARP_REFLEX` and `LARP_ONE_QUEUE` already work with the original pack v1.2. Nothing to build: add the lines to `config-gtx10.cmd`.
+- **Recommended settings only** ([below](#recommended-settings-on-a-gtx-1080-ti)): `GTX10_OMBRES`, `LARP_REFLEX` and `LARP_ONE_QUEUE` already work with the original pack v1.2. Nothing to build: add the lines to `config-gtx10.cmd` (this fork's launcher already turns them on).
 - **Launcher** (gamepad, sharpening): replace `C:\Larp\Jouer-GTX10.cmd` with [`jeu/Jouer-GTX10.cmd`](jeu/Jouer-GTX10.cmd), then delete `config-gtx10.cmd` so the launcher asks its questions again.
 - **larp 1.3.0 and the rest**: build (`outils/compiler-larp.ps1`, `outils/compiler-meshemu.ps1`, see [docs/COMPILER.md](docs/COMPILER.md)), then replace `bin\larp.exe`, `bin\d3d12.dll` **and the `bin\shader-replace` folder** (rebuilt by the build in `larp\target\shader-replace`: another exe's folder makes some game programs refused). `outils/paquet.ps1` gathers it all. You need Rust, the Visual Studio C++ Build Tools and a recent DXC (Windows SDK 10.0.22621 or later; an older SDK rejects HLSL 2021: then point `$env:DXC` to a recent [DXC](https://github.com/microsoft/DirectXShaderCompiler/releases)). On first start larp translates its shaders again (about 7 min); pipelines already compiled stay valid.
 
@@ -36,6 +36,8 @@ Everything is in the `main` branch. What is new compared with the original pack 
 - [`larp-1.3.1`](../../tree/larp-1.3.1): the GTX10 patch on larp 1.3.1-rc.3.
 
 ## Recommended settings on a GTX 1080 Ti
+
+**On by default** with this fork's launcher (since package `1080ti.2`); to turn one off, in `config-gtx10.cmd`: `GTX10_OMBRES=off`, `LARP_REFLEX=on`, `LARP_ONE_QUEUE=0`. With the original pack, add the three lines below.
 
 Measured on a GTX 1080 Ti, 1920x1080 output, `balanced` scale (0.58), same save and same view, 60 s per run, references redone every 4 to 5 runs (details: [docs/NOTES.md](docs/NOTES.md), runs of 10 to 11 December):
 

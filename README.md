@@ -9,7 +9,7 @@ Fork de [cicicitroen/pascal-gtx10](https://github.com/cicicitroen/pascal-gtx10),
 **Paquet prêt à l'emploi** (larp 1.3.0 avec le son, le lanceur et le reste) : dans les [Releases de ce fork](../../releases), avec ses SHA-256. Il se pose sur larp 1.3.0 ; la page de la release donne le pas à pas. Fabriqué depuis `main` par `outils/paquet.ps1`, mesuré seulement sur une GTX 1080 Ti.
 
 Sans ce paquet, on part du pack d'origine ([pas à pas plus bas](#jouer-sans-rien-compiler)) et on y ajoute ce qu'on veut :
-- **Réglages conseillés seuls** ([plus bas](#réglages-conseillés-sur-gtx-1080-ti)) : `GTX10_OMBRES`, `LARP_REFLEX` et `LARP_ONE_QUEUE` marchent déjà avec le pack d'origine v1.2. Rien à compiler : ajouter les lignes à `config-gtx10.cmd`.
+- **Réglages conseillés seuls** ([plus bas](#réglages-conseillés-sur-gtx-1080-ti)) : `GTX10_OMBRES`, `LARP_REFLEX` et `LARP_ONE_QUEUE` marchent déjà avec le pack d'origine v1.2. Rien à compiler : ajouter les lignes à `config-gtx10.cmd` (le lanceur de ce fork les allume déjà).
 - **Lanceur** (manette, netteté) : remplacer `C:\Larp\Jouer-GTX10.cmd` par [`jeu/Jouer-GTX10.cmd`](jeu/Jouer-GTX10.cmd), puis supprimer `config-gtx10.cmd` pour que le lanceur repose ses questions.
 - **larp 1.3.0 et le reste** : compiler (`outils/compiler-larp.ps1`, `outils/compiler-meshemu.ps1`, voir [docs/COMPILER.md](docs/COMPILER.md)), puis remplacer `bin\larp.exe`, `bin\d3d12.dll` **et le dossier `bin\shader-replace`** (refait par la compilation dans `larp\target\shader-replace` : celui d'un autre exe fait refuser des programmes du jeu). `outils/paquet.ps1` rassemble le tout. Il faut Rust, les Build Tools C++ de Visual Studio et un DXC récent (Windows SDK 10.0.22621 ou plus ; un SDK plus ancien refuse le HLSL 2021 : poser alors `$env:DXC` vers un [DXC](https://github.com/microsoft/DirectXShaderCompiler/releases) récent). Au premier lancement, larp retraduit ses shaders (environ 7 min) ; les pipelines déjà compilés restent valides.
 
@@ -36,6 +36,8 @@ Tout est dans la branche `main`. Ce qui est neuf par rapport au pack d'origine e
 - [`larp-1.3.1`](../../tree/larp-1.3.1) : le patch GTX10 sur larp 1.3.1-rc.3.
 
 ## Réglages conseillés sur GTX 1080 Ti
+
+**Allumés par défaut** par le lanceur de ce fork (depuis le paquet `1080ti.2`) ; pour en couper un, dans `config-gtx10.cmd` : `GTX10_OMBRES=off`, `LARP_REFLEX=on`, `LARP_ONE_QUEUE=0`. Avec le pack d'origine, ajouter les trois lignes ci-dessous.
 
 Mesurés sur une GTX 1080 Ti, sortie 1920x1080, échelle `balanced` (0.58), même sauvegarde et même vue, 60 s par essai, références refaites tous les 4 à 5 essais (détail : [docs/NOTES.md](docs/NOTES.md), campagnes du 10 au 11/12) :
 
