@@ -136,6 +136,9 @@ struct List {
     /// (`cut` / `end_at_write`) preserve the event stack on the replacement host
     /// list and excess `EndEvent`s consume overflowed `BeginEvent`s first.
     open_events: std::sync::Mutex<OpenEvents>,
+    /// With `LARP_DEFER_LISTS=1`, of a title's list: its calls written
+    /// down ([`thin`]); it has no host list then.
+    thin: thin::Front,
 }
 
 #[derive(Default)]
@@ -175,6 +178,11 @@ fn with_state_raw(
     mark_used: bool,
     f: impl FnOnce(&crate::host::HostList, &mut crate::draw::State),
 ) {
+    // A title list written down: the list of ours, its stream translated so far.
+    let this = thin::for_external(this);
+    if this.is_null() {
+        return;
+    }
     let Some(list) = host_list(this) else { return };
     #[cfg(feature = "diagnostics")]
     let started = std::time::Instant::now();
@@ -193,6 +201,19 @@ fn with_state_raw(
 /// is a host GPU.
 pub(crate) fn with_state(this: This, f: impl FnOnce(&crate::host::HostList, &mut crate::draw::State)) {
     with_state_raw(this, true, f);
+}
+
+/// The title's list may write buffers from here on, or waits for earlier
+/// writes (a copy, a barrier, a pipeline sync, a wait): the open batch of
+/// indirect mesh records drawn as corners ends
+/// (`crate::draw::State::corner_close`, `crate::meshemu`).
+fn corner_ends(this: This) {
+    if this.is_null() {
+        return;
+    }
+    // SAFETY: the title passes one of our lists; no caller holds its state.
+    let state = unsafe { &(*this.cast::<List>()).state };
+    state.lock().unwrap_or_else(|e| e.into_inner()).corner_close();
 }
 
 /// The submission of `lists` has run: each gives its descriptor tables'
@@ -229,6 +250,7 @@ pub(crate) fn host_parts(this: This) -> Vec<usize> {
 
 /// The host list behind a title list, if there is a host GPU.
 pub(crate) fn host_list<'a>(this: This) -> Option<&'a crate::host::HostList> {
+    let this = thin::for_external(this);
     if this.is_null() {
         return None;
     }
@@ -257,6 +279,8 @@ pub(crate) fn with_recording<R>(
     this: This,
     f: impl FnOnce(&crate::host::HostList, &mut crate::draw::State) -> R,
 ) -> Option<R> {
+    // A title list written down (its table is not one of the two below): the list of ours.
+    let this = if this.is_null() { this } else { thin::for_external(this) };
     if this.is_null() {
         return None;
     }
@@ -914,11 +938,38 @@ fn new_list(
         return E_INVALIDARG;
     }
     tracing::debug!(kind, "command lists: made");
-    let list = Box::new(List {
-        object: if crate::device::newer() {
-            Object::new(&NEWER_LIST_FUNCTIONS)
-        } else {
-            Object::new(&LIST_FUNCTIONS)
+    if thin::on() {
+        let mut list = boxed(kind, pipeline, Made::Front);
+        list.thin.begin(kind, pipeline);
+        return object::hand_out(LIST, list, iid, &LIST_IIDS, out);
+    }
+    object::hand_out(LIST, boxed(kind, pipeline, Made::Title), iid, &LIST_IIDS, out)
+}
+
+/// How a list is made ([`boxed`]).
+#[derive(Clone, Copy, PartialEq)]
+enum Made {
+    /// A title's, recording into a host list.
+    Title,
+    /// A title's whose calls are written down ([`thin`]): no host list.
+    Front,
+    /// Ours, that a written-down recording is made on ([`thin`]): a host
+    /// list closed, opened by the recording's first call (a reset).
+    Back,
+}
+
+/// A list of ours for [`thin`] to make recordings on.
+fn back_list_boxed(kind: u32) -> Box<List> {
+    boxed(kind, std::ptr::null(), Made::Back)
+}
+
+fn boxed(kind: u32, pipeline: This, made: Made) -> Box<List> {
+    Box::new(List {
+        object: match (crate::device::newer(), made == Made::Front) {
+            (true, false) => Object::new(&NEWER_LIST_FUNCTIONS),
+            (false, false) => Object::new(&LIST_FUNCTIONS),
+            (true, true) => Object::new(&NEWER_THIN_FUNCTIONS),
+            (false, true) => Object::new(&THIN_FUNCTIONS),
         },
         kind,
         put: [0; 5],
@@ -928,16 +979,20 @@ fn new_list(
         pipeline_shadow: [0; 8],
         newer: [0; 256],
         uploads: Default::default(),
-        host: crate::host::host().and_then(|h| match h.new_list() {
-            Ok(mut list) => {
-                list.mark_title();
-                Some(list)
-            }
-            Err(e) => {
-                tracing::warn!(error = %e, "command lists: no host command list");
-                None
-            }
-        }),
+        host: match made {
+            Made::Title => crate::host::host().and_then(|h| match h.new_list() {
+                Ok(mut list) => {
+                    list.mark_title();
+                    Some(list)
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "command lists: no host command list");
+                    None
+                }
+            }),
+            Made::Front => None,
+            Made::Back => spare_list(),
+        },
         state: {
             let mut state = crate::draw::State::default();
             state.set_pipeline(pipeline);
@@ -949,8 +1004,8 @@ fn new_list(
         worked: std::sync::atomic::AtomicBool::new(false),
         syncs: std::sync::atomic::AtomicU32::new(0),
         open_events: std::sync::Mutex::new(OpenEvents::default()),
-    });
-    object::hand_out(LIST, list, iid, &LIST_IIDS, out)
+        thin: thin::Front::default(),
+    })
 }
 
 extern "system" fn allocator_query(this: This, iid: *const Iid, out: *mut This) -> HRESULT {
@@ -1103,6 +1158,7 @@ const UAV_BARRIER: Barrier = Barrier {
 /// Returns the console's barrier "actions" (none).
 extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) -> u32 {
     let _zone = larp_tracy::zone_fine!("list: barrier");
+    corner_ends(this);
     if let Some(list) = host_list(this)
         && !barriers.is_null()
     {
@@ -1272,6 +1328,7 @@ extern "system" fn copy_buffer_region(
     len: u64,
 ) {
     let _zone = larp_tracy::zone_fine!("list: copy buffer region");
+    corner_ends(this);
     if let Some(list) = host_list(this)
         && let Some(to) = buffer_range(dst, dst_offset, len)
         && let Some(from) = buffer_range(src, src_offset, len)
@@ -1298,6 +1355,7 @@ fn unlike(dst: This, src: This) -> bool {
 
 extern "system" fn copy_resource(this: This, dst: This, src: This) {
     let _zone = larp_tracy::zone_fine!("list: copy resource");
+    corner_ends(this);
     let Some(list) = host_list(this) else {
         return;
     };
@@ -1357,6 +1415,7 @@ extern "system" fn copy_texture_region(
     source_box: *const [u32; 6],
 ) {
     let _zone = larp_tracy::zone_fine!("list: copy texture region");
+    corner_ends(this);
     use windows::Win32::Graphics::Direct3D12::{D3D12_BOX, D3D12_TEXTURE_COPY_LOCATION};
     use windows::core::Interface;
     const FOOTPRINT: u32 = 1;
@@ -1858,6 +1917,19 @@ extern "system" fn clear_dsv(
     if crate::resource::depth_and_unordered(record.resource) {
         crate::resource::DEPTH_UNORDERED[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
+    // `LARP_SHADOW_FAR_EVERY`: a shadow atlas whose far cascades rest in
+    // this frame keeps them; only its near cells are cleared.
+    let size = || {
+        // SAFETY: a live resource.
+        let d = unsafe { texture.GetDesc() };
+        (d.Width as u32, d.Height)
+    };
+    let near = crate::draw::far_clear(record.resource as usize, size, rects);
+    let rects = match near.as_deref() {
+        Some([]) => return,
+        Some(near) => Some(near),
+        None => rects,
+    };
     let dsv = host.dsv(texture, record.depth_desc().as_ref());
     // SAFETY: an open list, a fresh view of a live texture.
     unsafe {
@@ -1870,6 +1942,7 @@ extern "system" fn clear_dsv(
 /// are title memory, copied at submission like buffer copies (if mapped).
 extern "system" fn copy_memory(this: This, dst: u64, src: u64, len: u64, _flags: u32) {
     let _zone = larp_tracy::zone_fine!("list: copy memory");
+    corner_ends(this);
     if let Some(list) = host_list(this)
         && dst != 0
         && src != 0
@@ -1982,6 +2055,7 @@ extern "system" fn resolve_queries(
     offset: u64,
 ) {
     let _zone = larp_tracy::zone_fine!("list: resolve queries");
+    corner_ends(this);
     use crate::query::{BINARY_OCCLUSION as BINARY, OCCLUSION, PIPELINE_STATISTICS, TIMESTAMP};
     let Some((data, size)) = crate::resource::buffer_bytes(buffer) else {
         return;
@@ -2046,6 +2120,7 @@ extern "system" fn set_pipeline(this: This, pipeline: This) {
 /// uses barriers). The cache action records nothing (the host's barriers
 /// make memory visible).
 extern "system" fn sync_cache(this: This, flags: u32, control: u32, _address: u64, _size: u64) {
+    corner_ends(this);
     #[cfg(feature = "diagnostics")]
     if let Some(list) = host_list(this) {
         crate::barriers::sync_seen(list, true, flags, control, "nothing recorded");
@@ -2056,6 +2131,7 @@ extern "system" fn sync_cache(this: This, flags: u32, control: u32, _address: u6
 /// The wait for earlier work of the pipeline syncs ([`sync_cache`]): a
 /// global barrier ALL / COMMON to ALL / COMMON (`crate::barriers::sync_wait`).
 extern "system" fn sync_wait(this: This, flags: u32, control: u32, _address: u64, _size: u64) {
+    corner_ends(this);
     if !this.is_null() {
         // SAFETY: the title passes one of our lists.
         unsafe { &*this.cast::<List>() }.syncs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -2223,7 +2299,7 @@ mod state {
     /// use it. Diagnostics: the bind is counted, and with
     /// `LARP_WRITERS=1` its binder noted, apart if the hooks are in and
     /// gave no size.
-    fn root_size(compute: bool, uav: bool, slot: u32, address: u64) -> u64 {
+    pub(super) fn root_size(compute: bool, uav: bool, slot: u32, address: u64) -> u64 {
         let size = crate::rootsize::bound(compute, uav, slot, address);
         #[cfg(feature = "diagnostics")]
         {
@@ -2567,6 +2643,7 @@ impl ValueWait {
 
 fn wait_for(this: This, address: u64, comparison: u32, reference: u64, mask: Option<u32>) {
     let _zone = larp_tracy::zone_fine!("list: wait for a memory value");
+    corner_ends(this);
     let wait = ValueWait {
         address,
         comparison,
@@ -2623,6 +2700,7 @@ extern "system" fn wait_value64(
 /// which are in the layouts the title states (`crate::barriers`).
 extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
     let _zone = larp_tracy::zone_fine!("list: barrier groups");
+    corner_ends(this);
     // Diagnostics: counted.
     #[cfg(feature = "diagnostics")]
     if count > 0 {
@@ -2975,6 +3053,60 @@ const fn list_table(newer: bool) -> [*const (); 160] {
 /// titles add.
 static LIST_FUNCTIONS: Table<160> = Table(list_table(false));
 static NEWER_LIST_FUNCTIONS: Table<160> = Table(list_table(true));
+/// Of lists whose calls are written down ([`thin`]).
+static THIN_FUNCTIONS: Table<160> = Table(thin::table(false));
+static NEWER_THIN_FUNCTIONS: Table<160> = Table(thin::table(true));
+
+mod thin;
+
+/// Whether list calls are written down and translated by threads of ours
+/// (`LARP_DEFER_LISTS=1`).
+pub(crate) fn thin_on() -> bool {
+    thin::on()
+}
+
+/// A frame the title presented (`LARP_DEFER_LISTS=auto` chooses who
+/// translates from them).
+pub(crate) fn thin_frame(now: std::time::Instant) {
+    thin::frame(now);
+}
+
+/// The lists to run for a submission of the title's `lists`: with calls
+/// written down, the lists of ours they were translated into (waited for).
+pub(crate) fn thin_submitted(lists: &[This]) -> Vec<This> {
+    thin::submitted(lists)
+}
+
+/// Before the title rewrites a global block's table (the caller lets one
+/// rewrite run at a time): while the returned guard lives, the persistent
+/// tables this thread writes are kept from draws being translated (none unless
+/// lists are written down).
+pub fn thin_drain() -> Option<impl Sized> {
+    thin::drain()
+}
+
+/// Held around a draw's reading of persistent table `i` (none unless list
+/// calls are written down: `thin`).
+pub(crate) fn table_reading(i: u32) -> Option<impl Sized> {
+    thin::reading(i)
+}
+
+/// Whether this thread is rewriting a global table.
+pub(crate) fn tables_rewriting() -> bool {
+    thin::rewriting()
+}
+
+/// Persistent table `i` is about to be written (`crate::tablefill`).
+pub(crate) fn table_writing(i: u32) {
+    thin::table_writing(i);
+}
+
+/// The list a submission names in place of title list `this` (with calls
+/// written down, the list of ours they are translated into; for what is
+/// keyed by the list until its submission, `crate::dlssfg`).
+pub(crate) fn submitted_as(this: This) -> This {
+    if thin::on() { thin::submitted_as(this) } else { this }
+}
 
 #[cfg(test)]
 mod wait_tests;
@@ -3004,6 +3136,7 @@ mod pix_table_tests {
             worked: std::sync::atomic::AtomicBool::new(false),
             syncs: std::sync::atomic::AtomicU32::new(0),
             open_events: std::sync::Mutex::new(OpenEvents::default()),
+            thin: thin::Front::default(),
         })
     }
 

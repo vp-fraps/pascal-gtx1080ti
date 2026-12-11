@@ -401,6 +401,10 @@ pub(crate) struct State {
     /// descriptors since.
     target_views: Vec<crate::descriptor::RtvRecord>,
     depth_view: Option<crate::descriptor::RtvRecord>,
+    /// The depth texture's size when only a depth target is bound (a
+    /// shadow map), `(0, 0)` otherwise: [`State::far_shadow_mesh`] reads
+    /// the cascade from where the viewport sits in it.
+    depth_only_size: (u32, u32),
     viewports: Vec<D3D12_VIEWPORT>,
     scissors: Vec<RECT>,
     /// Reused output for the HUD's projected scissors; avoids one Vec allocation per draw.
@@ -484,6 +488,11 @@ pub(crate) struct State {
     /// slot that reads zeros for null constant views
     /// ([`State::null_constants`]).
     list_views: crate::host::FastMap<(usize, usize), u32>,
+    /// The single slot [`State::view_entry`] made for a record, by the
+    /// title heap, the record's words and the entry's class: a record named
+    /// again in the same list reuses it (`crate::livetune::byte_views_on`;
+    /// taken from VODKA 0.5.0, `byte_views`).
+    byte_views: crate::host::FastMap<(usize, [u32; 8], ResourceType), u32>,
     /// The list ran and its dynamic slots were given back.
     tables_gone: bool,
     /// The blocks the list handed out to the title (`list.rs`,
@@ -506,6 +515,10 @@ pub(crate) struct State {
     /// True only right after [`State::clear_for_recycle`], so [`State::reset`]
     /// on an untouched spare state can skip a redundant [`State::clear`].
     recycled_clean: bool,
+    /// The open batch of indirect mesh records drawn as corners
+    /// (`crate::meshemu::Batch`): ended by whatever may write arguments or
+    /// waits for writes ([`State::corner_close`]).
+    corner: Option<crate::meshemu::Batch>,
 }
 
 /// What a recording of the vertex buffers or the index buffer on a host list
@@ -782,12 +795,14 @@ struct Scratch {
     words: Vec<u32>,
     starts: Vec<Placed>,
     selected: Vec<u32>,
+    viewed: Vec<(u32, ResourceType)>,
+    kinds: Vec<Option<ResourceType>>,
 }
 
 impl Scratch {
     fn clear(&mut self) {
         use crate::host::Reuse;
-        let Scratch { values, made, addresses, constants, rtvs, words, starts, selected } = self;
+        let Scratch { values, made, addresses, constants, rtvs, words, starts, selected, viewed, kinds } = self;
         values.reuse();
         made.reuse();
         addresses.reuse();
@@ -796,6 +811,8 @@ impl Scratch {
         words.reuse();
         starts.reuse();
         selected.reuse();
+        viewed.reuse();
+        kinds.reuse();
     }
 }
 
@@ -864,6 +881,7 @@ impl State {
         crate::host::Reuse::reuse(&mut self.persistent);
         self.singles.1.clear();
         self.list_views.clear();
+        self.byte_views.clear();
         self.tables_gone = true;
     }
 }
@@ -1602,6 +1620,424 @@ fn program_of(pipeline: usize, t: &crate::pipeline::Translated) -> String {
 
 /// Draws recorded on the host GPU since the last frame line.
 static DRAWN: AtomicU64 = AtomicU64::new(0);
+
+/// Mesh draws to far shadow cascades left out since the last frame line
+/// ([`State::far_shadow_mesh`]).
+static SHADOW_LEFT_OUT: AtomicU64 = AtomicU64::new(0);
+
+/// `LARP_SKIP_SHADOW_MESH` (the far shadows' "light" choice,
+/// `crate::farshadows`): the sun's shadow cascades whose mesh draws are
+/// kept in the frame being recorded (the nearest ones), `None` for all of
+/// them.
+fn far_shadow_keep() -> Option<u32> {
+    crate::farshadows::at(recorded_frame).config.mesh_keep
+}
+
+/// The frame line's part for [`SHADOW_LEFT_OUT`], if any are left out, and
+/// for [`SHADOW_RESTED`] and [`SHADOW_NARROWED`] (`LARP_SHADOW_FAR_EVERY`).
+pub(crate) fn shadow_line(frames: f64) {
+    let left_out = SHADOW_LEFT_OUT.swap(0, Ordering::Relaxed);
+    if left_out != 0 && frames > 0.0 {
+        tracing::info!("shadows: {:.0} mesh draws a frame left out in far cascades", left_out as f64 / frames);
+    }
+    crate::shadowfreeze::line(frames);
+    let rested = SHADOW_RESTED.swap(0, Ordering::Relaxed);
+    let narrowed = SHADOW_NARROWED.swap(0, Ordering::Relaxed);
+    if let Some(far) = crate::farshadows::at(frame_now).config.every
+        && (rested != 0 || narrowed != 0)
+        && frames > 0.0
+    {
+        tracing::info!(
+            "shadows: far cascades drawn one frame in {}: {:.0} draws a frame left out, {:.2} atlas clears a frame \
+             narrowed to the near cascades",
+            far.every,
+            rested as f64 / frames,
+            narrowed as f64 / frames
+        );
+    }
+}
+
+/// Draws to far shadow cascades left out since the last frame line because
+/// those cascades rest in their frame ([`State::far_shadow_resting`]).
+static SHADOW_RESTED: AtomicU64 = AtomicU64::new(0);
+
+/// Clears of a shadow atlas narrowed to its near cascades since the last
+/// frame line ([`far_clear`]).
+static SHADOW_NARROWED: AtomicU64 = AtomicU64::new(0);
+
+/// `LARP_SHADOW_FAR_EVERY` (the far shadows' "one frame in three" choice,
+/// `crate::farshadows`): the sun's far shadow cascades are drawn one frame
+/// in `every`; in the frames between, nothing is drawn to them and their
+/// cells are not cleared, so the shadows the last drawing left stay (the
+/// near cascades are drawn every frame). With the generation of the choice
+/// of the frame being recorded.
+fn far_every() -> Option<(crate::farshadows::FarEvery, u64)> {
+    let now = crate::farshadows::at(recorded_frame);
+    now.config.every.map(|far| (far, now.generation))
+}
+
+/// Frames the title's render thread has begun ([`render_frame_begins`]).
+static RENDER_FRAMES: AtomicU64 = AtomicU64::new(0);
+
+/// The title's render thread begins a frame (`frame_post_frame_token`,
+/// the app's hook): what it records from here on is that frame's, for
+/// `LARP_SHADOW_FAR_EVERY`.
+pub fn render_frame_begins() {
+    RENDER_FRAMES.fetch_add(1, Ordering::Relaxed);
+}
+
+/// The frame being recorded: the render thread's ([`RENDER_FRAMES`]) once
+/// its hook has run, else the frames presented so far. On a thread of ours
+/// that translates a written-down list (`LARP_DEFER_LISTS`), the frame the
+/// title began that list in ([`in_list_frame`]): those threads run behind
+/// the title, and the frame counted when they reach a call may be a later
+/// one (seen 11/12: with the far cascades drawn one frame in 3, a frame's
+/// draws and the passes reading them were split between two turns).
+pub(crate) fn recorded_frame() -> u64 {
+    if let Some(frame) = LIST_FRAME.with(std::cell::Cell::get) {
+        return frame;
+    }
+    frame_now()
+}
+
+/// [`recorded_frame`] on the title's side, as a list begins.
+pub(crate) fn frame_now() -> u64 {
+    match RENDER_FRAMES.load(Ordering::Relaxed) {
+        0 => crate::queue::presented(),
+        frame => frame,
+    }
+}
+
+thread_local! {
+    /// The cell of the sun's shadow atlas the draw whose tables this
+    /// thread walks goes to, if it is one (`crate::shadowfreeze`).
+    static DRAWN_CELL: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+    /// The frame of the list this thread translates for the title, if it
+    /// is one of ours (`crate::list::thin`).
+    static LIST_FRAME: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// Runs `work` (a translation of a written-down list) with `frame` as
+/// [`recorded_frame`]: the frame the title began the list in.
+pub(crate) fn in_list_frame<R>(frame: u64, work: impl FnOnce() -> R) -> R {
+    let before = LIST_FRAME.with(|f| f.replace(Some(frame)));
+    struct Back(Option<u64>);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            LIST_FRAME.with(|f| f.set(self.0));
+        }
+    }
+    let _back = Back(before);
+    work()
+}
+
+/// A shadow atlas whose far cells `LARP_SHADOW_FAR_EVERY` has seen drawn
+/// to: the title's depth texture, its size, its cells' size and how many a
+/// row holds, and the generation of the far shadows' choice
+/// (`crate::farshadows`) it was seen under.
+#[derive(Debug)]
+struct Atlas {
+    resource: usize,
+    size: (u32, u32),
+    cell: (u32, u32),
+    cols: u32,
+    generation: u64,
+    /// The last frames [`Atlas::draws`] decided for, and whether their far
+    /// cells are drawn (`u64::MAX`: none), [`DECIDED`] of them, the next to
+    /// replace at `next`. More than one: with `LARP_DEFER_LISTS`, threads
+    /// of ours translate lists of two frames at once, and a single frame
+    /// kept was decided again, the other way, when the earlier frame's
+    /// lists came back (seen 11/12: far cascades half drawn).
+    decided: [(u64, bool); DECIDED],
+    next: usize,
+    /// The last frame they were decided drawn in.
+    drawn: Option<u64>,
+    /// The last frame a draw reached them, and the last frame the whole
+    /// atlas was cleared in ([`Atlas::holds`]).
+    filled: Option<u64>,
+    cleared: Option<u64>,
+}
+
+impl Atlas {
+    fn new(resource: usize, size: (u32, u32), cell: (u32, u32), cols: u32, generation: u64) -> Self {
+        Self {
+            resource,
+            size,
+            cell,
+            cols,
+            generation,
+            decided: [(u64::MAX, true); DECIDED],
+            next: 0,
+            drawn: None,
+            filled: None,
+            cleared: None,
+        }
+    }
+
+    /// Under the generation `generation` of the far shadows' choice: if the atlas
+    /// was seen under an earlier one, what it knew is another choice's (the
+    /// frames between were cleared whole and drawn, or left out of the
+    /// light choice's mesh draws, with no turn noted): it starts anew, its
+    /// far cells drawn at once. A list of a frame of an earlier generation
+    /// translated late changes nothing.
+    fn under(&mut self, generation: u64) {
+        if self.generation < generation {
+            *self = Atlas::new(self.resource, self.size, self.cell, self.cols, generation);
+        }
+    }
+
+    /// Whether the far cells hold a drawing: one reached them after the
+    /// last clear of the whole atlas. In the same frame, the clear is taken
+    /// to come first on the card when frames are the render thread's
+    /// (`same_frame`; its threads may record the draws before the clear),
+    /// not with frames counted by presents. A frame whose far cells hold
+    /// none draws them, whatever its turn: a clear counted in another frame
+    /// than the draws after it costs the gain, not the shadows.
+    fn holds(&self, same_frame: bool) -> bool {
+        match (self.filled, self.cleared) {
+            (None, _) => false,
+            (Some(_), None) => true,
+            (Some(f), Some(c)) => f > c || f == c && same_frame,
+        }
+    }
+
+    /// Whether the far cells are drawn in `frame`: decided at the first
+    /// ask of the frame, then the same for all of it.
+    fn draws(&mut self, frame: u64, every: u64, same_frame: bool) -> bool {
+        if let Some(&(_, draws)) = self.decided.iter().find(|(f, _)| *f == frame) {
+            return draws;
+        }
+        let draws = !self.holds(same_frame) || self.drawn.is_none_or(|d| frame < d || frame - d >= every);
+        if draws {
+            self.drawn = self.drawn.max(Some(frame));
+        }
+        self.decided[self.next] = (frame, draws);
+        self.next = (self.next + 1) % DECIDED;
+        draws
+    }
+
+    /// The last frame up to `frame` its far cells were decided drawn in,
+    /// among those it keeps.
+    #[cfg(test)]
+    fn last_drawn(&self, frame: u64) -> Option<u64> {
+        self.decided.iter().filter(|&&(f, d)| d && f != u64::MAX && f <= frame).map(|&(f, _)| f).max()
+    }
+}
+
+/// Whether [`recorded_frame`] counts the render thread's frames (else
+/// presents).
+fn frames_are_the_render_threads() -> bool {
+    RENDER_FRAMES.load(Ordering::Relaxed) != 0
+}
+
+/// The atlases seen ([`Atlas`]), the latest last; a few at most (one or two
+/// a frame).
+static ATLASES: std::sync::Mutex<Vec<Atlas>> = std::sync::Mutex::new(Vec::new());
+const ATLASES_KEPT: usize = 4;
+
+/// Whether a draw to a far cell of the atlas `resource` (its size, its
+/// cells' size and how many a row holds) is drawn in `frame`.
+fn far_cells_draw(resource: usize, size: (u32, u32), cell: (u32, u32), cols: u32, frame: u64, every: u64, generation: u64) -> bool {
+    let mut atlases = ATLASES.lock().unwrap_or_else(|e| e.into_inner());
+    let at = match atlases.iter().position(|a| a.resource == resource) {
+        Some(at) => {
+            let a = &mut atlases[at];
+            if (a.size, a.cell, a.cols) != (size, cell, cols) {
+                // Made again, or another layout: drawn at once.
+                *a = Atlas::new(resource, size, cell, cols, generation);
+            }
+            at
+        }
+        None => {
+            if atlases.len() >= ATLASES_KEPT {
+                atlases.remove(0);
+            }
+            atlases.push(Atlas::new(resource, size, cell, cols, generation));
+            atlases.len() - 1
+        }
+    };
+    let a = &mut atlases[at];
+    a.under(generation);
+    let draws = a.draws(frame, every, frames_are_the_render_threads());
+    if draws {
+        // (The latest: an earlier frame's list may be translated after.)
+        a.filled = a.filled.max(Some(frame));
+    }
+    draws
+}
+
+/// Frames an [`Atlas`] keeps its decision for.
+const DECIDED: usize = 8;
+
+/// For a clear of the depth texture `resource` (`size` gives its size) with
+/// the title's `rects` (none: all of it): if it is a shadow atlas whose far
+/// cells rest in this frame (`LARP_SHADOW_FAR_EVERY`), the rectangles to
+/// clear instead, the parts of the asked ones within its near cells (maybe
+/// none); `None` to clear as asked.
+pub(crate) fn far_clear(resource: usize, size: impl FnOnce() -> (u32, u32), rects: Option<&[RECT]>) -> Option<Vec<RECT>> {
+    let (far, generation) = far_every()?;
+    let (cell, cols, (w, h)) = {
+        let mut atlases = ATLASES.lock().unwrap_or_else(|e| e.into_inner());
+        let a = atlases.iter_mut().find(|a| a.resource == resource)?;
+        a.under(generation);
+        let frame = recorded_frame();
+        if a.size != size() || a.draws(frame, far.every, frames_are_the_render_threads()) {
+            // Drawn whole after it (or made again: the next draw sees it).
+            a.cleared = a.cleared.max(Some(frame));
+            return None;
+        }
+        (a.cell, a.cols, a.size)
+    };
+    SHADOW_NARROWED.fetch_add(1, Ordering::Relaxed);
+    Some(near_parts(rects, (w, h), cell, cols, far.keep))
+}
+
+/// The parts of `rects` (none: the whole of a `size` texture) within the
+/// first `keep` cells of `cell` size, `cols` to a row.
+fn near_parts(rects: Option<&[RECT]>, size: (u32, u32), cell: (u32, u32), cols: u32, keep: u32) -> Vec<RECT> {
+    let whole = [RECT { left: 0, top: 0, right: size.0 as i32, bottom: size.1 as i32 }];
+    let rows = size.1.div_ceil(cell.1.max(1));
+    let (cw, ch) = (cell.0 as i32, cell.1 as i32);
+    let near: Vec<RECT> = (0..keep.min(cols.saturating_mul(rows)))
+        .map(|i| {
+            let (col, row) = ((i % cols) as i32, (i / cols) as i32);
+            RECT { left: col * cw, top: row * ch, right: (col + 1) * cw, bottom: (row + 1) * ch }
+        })
+        .collect();
+    rects
+        .unwrap_or(&whole)
+        .iter()
+        .flat_map(|r| {
+            near.iter().filter_map(move |n| {
+                let part = RECT {
+                    left: r.left.max(n.left),
+                    top: r.top.max(n.top),
+                    right: r.right.min(n.right),
+                    bottom: r.bottom.min(n.bottom),
+                };
+                (part.left < part.right && part.top < part.bottom).then_some(part)
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod far_every_tests {
+    use super::*;
+    use crate::farshadows::{FarEvery, parse_far_every};
+
+    #[test]
+    fn far_every_values() {
+        for off in ["", "0", "1", "off", " OFF\r\n"] {
+            assert_eq!(parse_far_every(off), Ok(None), "{off:?}");
+        }
+        assert_eq!(parse_far_every("2"), Ok(Some(FarEvery { every: 2, keep: 2 })));
+        assert_eq!(parse_far_every(" 3 "), Ok(Some(FarEvery { every: 3, keep: 2 })));
+        assert_eq!(parse_far_every("3,keep=1"), Ok(Some(FarEvery { every: 3, keep: 1 })));
+        assert_eq!(parse_far_every("2, 3"), Ok(Some(FarEvery { every: 2, keep: 3 })));
+        for bad in ["9", "far", "2,keep=x", "-2"] {
+            assert_eq!(parse_far_every(bad), Err(()), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn an_atlas_seen_under_another_choice_starts_anew() {
+        // One frame in three (generation 1), drawn at 10. Full at 11
+        // (generation 2: the atlas is not looked at, the frame clears it
+        // whole and draws it), one frame in three again from 12
+        // (generation 3).
+        let drawn_at_10 = || {
+            let mut a = Atlas::new(1, (768, 3072), (768, 768), 1, 1);
+            assert!(a.draws(10, 3, true));
+            a.cleared = Some(10);
+            a.filled = Some(10);
+            a
+        };
+        // Without the generation, 12 would rest on the drawing of 10 (two
+        // frames apart): the atlas holds 11's, the freeze's card 10's.
+        let mut kept = drawn_at_10();
+        kept.under(1);
+        assert!(!kept.draws(12, 3, true));
+        // With it, 12 is drawn at once, then the turns go on from there.
+        let mut a = drawn_at_10();
+        a.under(3);
+        assert!(a.draws(12, 3, true));
+        a.cleared = Some(12);
+        a.filled = Some(12);
+        assert!(!a.draws(13, 3, true));
+        assert!(!a.draws(14, 3, true));
+        assert!(a.draws(15, 3, true));
+        // A list of a frame of generation 1 translated late leaves it as it
+        // is, and its frame keeps its decision.
+        a.under(1);
+        assert_eq!(a.generation, 3);
+        assert!(!a.draws(13, 3, true));
+    }
+
+    #[test]
+    fn far_cells_rest_between_their_frames() {
+        let mut a = Atlas::new(1, (768, 3072), (768, 768), 1, 0);
+        // A new atlas is drawn at once, then one frame in three; a frame
+        // drawn clears the whole atlas first.
+        let drawn: Vec<bool> = (10..17)
+            .map(|frame| {
+                let d = a.draws(frame, 3, true);
+                assert_eq!(a.draws(frame, 3, true), d, "the same all frame");
+                if d {
+                    a.cleared = Some(frame);
+                    a.filled = Some(frame);
+                }
+                d
+            })
+            .collect();
+        assert_eq!(drawn, [true, false, false, true, false, false, true]);
+        // A clear of the whole atlas in a frame that rests (counted in
+        // another frame than the draws): the next frame draws.
+        assert!(!a.draws(17, 3, true));
+        a.cleared = Some(17);
+        assert!(a.draws(18, 3, true));
+        // With frames counted by presents, a clear in the frame of the last
+        // drawing is taken to come after it.
+        a.filled = Some(18);
+        a.cleared = Some(18);
+        assert!(a.draws(19, 3, false));
+        assert!(!a.holds(false) && a.holds(true));
+    }
+
+    #[test]
+    fn far_cells_keep_their_frames_decision_when_lists_interleave() {
+        // Lists of two frames translated at once (`LARP_DEFER_LISTS`): the
+        // earlier frame asked again after the next one keeps its turn.
+        let mut a = Atlas::new(1, (768, 3072), (768, 768), 1, 0);
+        assert!(a.draws(10, 3, true));
+        a.cleared = Some(10);
+        a.filled = Some(10);
+        assert!(!a.draws(11, 3, true));
+        assert!(a.draws(10, 3, true));
+        assert!(!a.draws(12, 3, true));
+        assert!(!a.draws(11, 3, true));
+        assert!(a.draws(13, 3, true));
+        assert!(!a.draws(12, 3, true));
+        assert_eq!(a.last_drawn(12), Some(10));
+        assert_eq!(a.last_drawn(13), Some(13));
+    }
+
+    #[test]
+    fn near_parts_of_a_clear() {
+        let r = |left, top, right, bottom| RECT { left, top, right, bottom };
+        // The whole atlas: its two near cells.
+        assert_eq!(near_parts(None, (768, 3072), (768, 768), 1, 2), [r(0, 0, 768, 768), r(0, 768, 768, 1536)]);
+        // A clear of a far cell alone: nothing.
+        assert!(near_parts(Some(&[r(0, 1536, 768, 2304)][..]), (768, 3072), (768, 768), 1, 2).is_empty());
+        // One across the second and third: its part in the second.
+        assert_eq!(near_parts(Some(&[r(0, 1000, 768, 2000)][..]), (768, 3072), (768, 768), 1, 2), [r(0, 1000, 768, 1536)]);
+        // Two cells a row.
+        assert_eq!(
+            near_parts(None, (1536, 1536), (768, 768), 2, 3),
+            [r(0, 0, 768, 768), r(768, 0, 1536, 768), r(0, 768, 768, 1536)]
+        );
+    }
+}
 
 /// Draws run on the host so far.
 pub(crate) fn drawn() -> u64 {
@@ -2433,6 +2869,27 @@ fn vertices_fit(first: u32, count: u32, stride: u64, size: u64) -> bool {
     }
 }
 
+/// The stand-in's counts (larp port): the resolve's direct and indirect
+/// dispatches, the stand-ins recorded after them and those that found no
+/// image; logged every 5 s.
+static AMBIENT_COUNTS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+fn ambient_count(which: usize) {
+    AMBIENT_COUNTS[which].fetch_add(1, Ordering::Relaxed);
+    static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let now = std::time::Instant::now();
+    match *last {
+        Some(at) if now.duration_since(at).as_secs() < 5 => {}
+        Some(_) => {
+            *last = Some(now);
+            let [direct, indirect, ran, failed] = [0, 1, 2, 3].map(|i| AMBIENT_COUNTS[i].swap(0, Ordering::Relaxed));
+            tracing::info!(direct, indirect, ran, failed, "stand-in: the resolve's dispatches over 5 s");
+        }
+        None => *last = Some(now),
+    }
+}
+
 fn set(roots: &mut Vec<Root>, slot: u32, root: Root) {
     let slot = slot as usize;
     if roots.len() <= slot {
@@ -2499,6 +2956,7 @@ impl State {
             targets_set,
             target_views,
             depth_view,
+            depth_only_size,
             viewports,
             scissors,
             hud_scissors,
@@ -2528,6 +2986,7 @@ impl State {
             lent,
             singles,
             list_views,
+            byte_views,
             tables_gone,
             upload_blocks,
             part,
@@ -2537,6 +2996,7 @@ impl State {
             input_index,
             input_copies,
             recycled_clean,
+            corner,
         } = self;
         for &(heap, first, n) in dynamic.iter() {
             crate::descriptor::release_dynamic(heap, first, n);
@@ -2560,6 +3020,7 @@ impl State {
         *targets_set = false;
         target_views.reuse();
         *depth_view = None;
+        *depth_only_size = (0, 0);
         viewports.reuse();
         scissors.reuse();
         hud_scissors.reuse();
@@ -2599,6 +3060,7 @@ impl State {
         singles.0 = 0;
         singles.1.reuse();
         list_views.reuse();
+        byte_views.reuse();
         *tables_gone = false;
         upload_blocks.reuse();
         *part = 0;
@@ -2608,6 +3070,64 @@ impl State {
         *input_index = None;
         input_copies.reuse();
         *recycled_clean = false;
+        *corner = None;
+    }
+
+    /// The title's list may write buffers from here on, or waits for
+    /// earlier writes (a copy, a barrier, a pipeline sync, a dispatch, a
+    /// draw that stores): the open batch of corner records ends, and the
+    /// next indirect mesh draw opens one whose pass reads its records after
+    /// all of that.
+    pub(crate) fn corner_close(&mut self) {
+        self.corner = None;
+    }
+
+    /// As [`State::corner_close`] if the bound pipeline's shaders can store
+    /// to buffers (asked only while a batch is open).
+    fn corner_close_if_stores(&mut self) {
+        if self.corner.is_some()
+            && crate::pipeline::host_pipeline(self.pipeline as This).is_none_or(|p| {
+                p.stages.iter().any(|stage| {
+                    let t = stage.translated();
+                    t.stores || t.stores_by_address
+                })
+            })
+        {
+            self.corner = None;
+        }
+    }
+
+    /// Where the draw record of the mesh record at `offset` of the host
+    /// copy `args`, drawn as `vertices` vertices a group, is once converted
+    /// (`crate::meshemu::Batch`): the buffer, the offset, and whether the
+    /// pass of a new batch was recorded for it (it bound its own compute
+    /// pipeline). `None` if it cannot be converted.
+    fn corner_place(
+        &mut self,
+        list: &HostList,
+        args: &std::sync::Arc<crate::shadow::Shadow>,
+        offset: u64,
+        vertices: u32,
+    ) -> Option<(ID3D12Resource, u64, bool)> {
+        // Another host list (a part after a cut, or this one after its
+        // reset): the batch's table and places are the other one's.
+        const CORNER_USE: usize = usize::MAX - 0x79;
+        if list.first_use(CORNER_USE) {
+            self.corner = None;
+        }
+        if let Some(b) = &mut self.corner
+            && let Some(at) = b.place(args.id(), offset, vertices)
+        {
+            return Some((b.scratch.clone(), at, false));
+        }
+        self.corner = None;
+        let mut b = crate::meshemu::Batch::open(list, args)?;
+        self.host_pipeline = 0;
+        self.host_roots[1] = 0;
+        let at = b.place(args.id(), offset, vertices);
+        let scratch = b.scratch.clone();
+        self.corner = Some(b);
+        Some((scratch, at?, true))
     }
 
     /// The list handed `[at, at + len)` out to the title (`list.rs`,
@@ -2816,13 +3336,20 @@ impl State {
     /// and a slot nothing described asks again at its next bind (the
     /// persistent tables are read once the title has made them).
     pub(crate) fn set_table(&mut self, compute: bool, slot: u32, handle: u64) {
+        self.set_table_noted(compute, slot, handle, crate::tablefill::noted(handle));
+    }
+
+    /// [`Self::set_table`] with the fill noted taken already
+    /// (`crate::tablefill::noted`, on the thread that filled it: a list
+    /// written down is translated on another, `crate::list::thin`).
+    pub(crate) fn set_table_noted(&mut self, compute: bool, slot: u32, handle: u64, noted: Option<u64>) {
         let slots = &mut self.table_slots[usize::from(compute)];
         let s = slot as usize;
         if slots.len() <= s {
             slots.resize_with(s + 1, SlotTable::default);
         }
         let at = &mut slots[s];
-        if let Some(layout) = crate::tablefill::noted(handle) {
+        if let Some(layout) = noted {
             // (Whether the list of the fill before stands: a build from it.)
             at.built.prior = at.built.made;
             (at.table, at.described, at.built.made) = (handle, Described::Transient(layout), false);
@@ -2933,10 +3460,16 @@ impl State {
         }
         self.depth = 0;
         self.depth_state = DEPTH_WRITE;
+        self.depth_only_size = (0, 0);
         let dsv = self.depth_view.and_then(|record| {
             let texture = crate::resource::host_resource(record.resource)?;
             self.depth = record.resource as usize;
             self.depth_state = depth_state(texture, record.depth_desc().as_ref());
+            if self.targets.is_empty() && crate::farshadows::touched() {
+                // SAFETY: a live host texture.
+                let desc = unsafe { texture.GetDesc() };
+                self.depth_only_size = (desc.Width as u32, desc.Height);
+            }
             #[cfg(feature = "diagnostics")]
             crate::capture::note_target(record.resource);
             Some(host.dsv(texture, record.depth_desc().as_ref()))
@@ -3516,10 +4049,20 @@ impl State {
             // SAFETY: an open list and a live pipeline.
             unsafe { l.SetPipelineState(&p.pso) };
             self.host_pipeline = p.pso.as_raw() as usize;
-            list.used_pipeline(&p.name);
-            // The title may release the pipeline before it submits the list.
-            list.keep(&p.pso);
-            list.keep(&p.root);
+            if crate::livetune::one_lock_bind() {
+                // The title may release the pipeline before it submits the
+                // list: both kept under one lock, and the pipeline named for
+                // the reports only at its first bind on the list
+                // (larpcity/larp PR #2416).
+                if list.keep_pipeline(&p.pso, &p.root) {
+                    list.used_pipeline(&p.name);
+                }
+            } else {
+                list.used_pipeline(&p.name);
+                // The title may release the pipeline before it submits the list.
+                list.keep(&p.pso);
+                list.keep(&p.root);
+            }
         }
         for stage in &p.stages {
             let t = stage.translated();
@@ -3577,6 +4120,7 @@ impl State {
                     "draw: dropped, its tables' lists could not be made (a table nothing described, no scratch memory or \
                      no free slot)"
                 );
+                self.scratch.made = made;
                 return false;
             }
             // What the shader stores through root views and raw addresses is
@@ -3590,6 +4134,7 @@ impl State {
                 let writes = writes && t.stores_by_address;
                 let Some(ready) = self.memory_ready(list, compute, writes) else {
                     once!("draw: dropped, its shader reads title memory by address and no view heap holds its views");
+                    self.scratch.made = made;
                     return false;
                 };
                 Some(ready)
@@ -4388,6 +4933,7 @@ impl State {
     /// (`DispatchX` with the hardware's `USE_THREAD_DIMENSIONS`), else
     /// thread groups.
     pub(crate) fn dispatch(&mut self, list: &HostList, x: u32, y: u32, z: u32, threads: bool) {
+        self.corner = None;
         if crate::pipeline::is_skipped(self.pipeline as This) {
             DROPPED.fetch_add(1, Ordering::Relaxed);
             #[cfg(feature = "diagnostics")]
@@ -4423,12 +4969,18 @@ impl State {
             once!("dispatch: dropped, with a graphics pipeline");
             return;
         }
+        if self.sky_miss_left_out(p) {
+            return;
+        }
         if !self.bind(list, p, true) {
             DROPPED.fetch_add(1, Ordering::Relaxed);
             return;
         }
         let asked = [x, y, z];
         let [x, y, z] = if threads { groups_of(p, asked) } else { asked };
+        if ![x, y, z].contains(&0) && self.miss_replaced_here(list, p) {
+            return;
+        }
         #[cfg(feature = "diagnostics")]
         if threads {
             let all = |n: [u32; 3]| n.iter().map(|n| u64::from(*n)).product();
@@ -4439,7 +4991,13 @@ impl State {
         #[cfg(not(feature = "diagnostics"))]
         list.note_program(|| self.program_text("dispatch"));
         #[cfg(feature = "diagnostics")]
+        self.draw_bytes(list, None);
+        #[cfg(feature = "diagnostics")]
         let recorded = self.record_before(list, true, || format!("dispatch {x}x{y}x{z}"));
+        let tiles_barrier = p.tiles_barrier && crate::livetune::tiles_barrier_on();
+        if tiles_barrier {
+            uav_barrier(list);
+        }
         match group_base(p) {
             Some((param, dword)) if x > crate::indirect::PART => {
                 // More than the host runs in one dimension: in parts.
@@ -4459,11 +5017,370 @@ impl State {
             // SAFETY: an open list with everything set.
             _ => unsafe { list.list.Dispatch(x, y, z) },
         }
+        if tiles_barrier {
+            uav_barrier(list);
+        }
         #[cfg(feature = "diagnostics")]
         crate::passrec::after(list, recorded);
         #[cfg(feature = "diagnostics")]
         self.note_views(list, true, None);
         DISPATCHED.fetch_add(1, Ordering::Relaxed);
+        // The stand-in for the indirect light (`crate::ambient`, from
+        // VIctory-Hydra): its passes set their own root signature and
+        // pipeline, so the next bind sets the title's again.
+        if let Some(role) = p.stages.first().and_then(|s| s.shader.ambient) {
+            let resolve = role == crate::ambient::Role::Resolve;
+            if resolve {
+                ambient_count(0);
+            }
+            if crate::ambient::on(role) && ![x, y, z].contains(&0) {
+                if self.ambient(list, p, role) {
+                    self.host_pipeline = 0;
+                    self.host_roots[1] = 0;
+                    if resolve {
+                        ambient_count(2);
+                    }
+                } else if resolve {
+                    ambient_count(3);
+                }
+            }
+        }
+    }
+
+    /// Which surfaces a dispatch of the reflections' miss program (`CS_RayMiss`) is of: its first
+    /// root constant (`crate::ambient::MISS_OPAQUE`, `MISS_ALPHA`, then water's); `u32::MAX` if unknown.
+    /// (From VIctory-Hydra.)
+    fn miss_layer(&self, p: &HostPipeline) -> u32 {
+        p.stages
+            .first()
+            .map(|s| s.translated())
+            .and_then(|t| t.used.iter().find(|u| u.root == RootType::Constants))
+            .and_then(|u| match self.roots_ref(true).get(usize::from(u.slot)) {
+                Some(Root::Constants(c)) => c.first().copied(),
+                _ => None,
+            })
+            .unwrap_or(u32::MAX)
+    }
+
+    /// Whether this dispatch of `p` is the reflections' miss program for opaque or transparent
+    /// surfaces, left out (VIctory-Hydra's `sky_miss_left_out`; `raymiss=1` in
+    /// `LARP_AMBIENT_LIVE` or `LARP_RAYMISS_KEEP=1`: run). Without the ray-tracing structures
+    /// nearly every ray the screen-space march does not resolve reaches it and gets the sky's
+    /// light: on floors seen at a grazing angle, a white grain the title's denoiser cannot smooth
+    /// (Jason's house). Left out, those rays keep what the screen-space passes found. Water's
+    /// are kept.
+    fn sky_miss_left_out(&self, p: &HostPipeline) -> bool {
+        crate::ambient::skip_sky_miss()
+            && p.stages.first().and_then(|s| s.shader.ambient) == Some(crate::ambient::Role::Miss)
+            && matches!(self.miss_layer(p), crate::ambient::MISS_OPAQUE | crate::ambient::MISS_ALPHA)
+    }
+
+    /// A kept miss program (`raymiss=1`) of opaque or transparent surfaces,
+    /// bound, whose every texel but the sky's the reflections' stand-in
+    /// replaces (`crate::ambient::miss_replaced`): the stand-in is recorded in
+    /// the program's place and the program is not run. True if so (the
+    /// dispatch is done with); false, with nothing recorded, if the program is
+    /// to run as before (its stand-in then follows it, as before).
+    fn miss_replaced_here(&mut self, list: &HostList, p: &HostPipeline) -> bool {
+        use crate::ambient::{MISS_ALPHA, MISS_OPAQUE, Role};
+        if p.stages.first().and_then(|s| s.shader.ambient) != Some(Role::Miss)
+            || !crate::ambient::miss_replaced()
+            || !crate::ambient::on(Role::Miss)
+        {
+            return false;
+        }
+        let layer = self.miss_layer(p);
+        if !(layer == MISS_OPAQUE || (crate::ambient::specular_alpha() && layer == MISS_ALPHA)) {
+            return false;
+        }
+        if !self.ambient(list, p, Role::Miss) {
+            return false;
+        }
+        once!("reflections' miss program left out where the stand-in replaces it (replaced=0 in LARP_AMBIENT_LIVE runs it)");
+        // The stand-in set its own root signature and pipeline.
+        self.host_pipeline = 0;
+        self.host_roots[1] = 0;
+        DISPATCHED.fetch_add(1, Ordering::Relaxed);
+        true
+    }
+
+    /// The stand-in for the indirect light after a dispatch of `p`
+    /// (`crate::ambient`). Whether it recorded anything. Ported from
+    /// VIctory-Hydra's (commit 60d36c72): the reflections' role (`Miss`) is
+    /// left out, and the views are the host heap's mirrors of the title's
+    /// slots (`HostHeap::mirror`).
+    fn ambient(&self, list: &HostList, p: &HostPipeline, role: crate::ambient::Role) -> bool {
+        use crate::ambient::{AIR, DEPTH, LIGHT, MISS_DEPTH, MISS_LIGHT, MissNote, RADIANCE, Role, Views};
+        let Some(t) = p.stages.first().map(|s| s.translated()) else {
+            return false;
+        };
+        // Which surfaces the miss program's rays are of (its first root
+        // constant): water's reflections are left as they are (the depth
+        // here is of what lies under it); the alpha layer unless
+        // LARP_AMBIENT_SPECULAR_ALPHA=0 (Hydra).
+        let layer = if role == Role::Miss { self.miss_layer(p) } else { 0 };
+        if role == Role::Miss
+            && !(layer == crate::ambient::MISS_OPAQUE
+                || (crate::ambient::specular_alpha() && layer == crate::ambient::MISS_ALPHA))
+        {
+            crate::ambient::note_miss(MissNote::Water);
+            return false;
+        }
+        // The host slot of a title table entry the program reads (made from
+        // the title's record), with its resource's description.
+        let at_slot = |slot: u8, offset: u32| -> Option<(View, u32, &'static crate::descriptor::host::HostHeap)> {
+            let Some(&Root::Table(table)) = self.roots_ref(true).get(usize::from(slot)) else {
+                return None;
+            };
+            let handle = table + u64::from(offset) * 4;
+            let heap = self.heap_of(handle).filter(|h| !h.samplers())?;
+            let host = heap.host()?;
+            let index = heap.index(handle)?;
+            if index < host.count()
+                && let Some(view) = host.mirror(index, handle, true)
+            {
+                return Some((view, index, host));
+            }
+            // Past the host heap's end (NVIDIA cap) or not mirrored: the host
+            // slot the stage's list for this table holds at the entry, built
+            // at this bind ([`State::stand`]), with the title's record view.
+            let s = self.table_slots[1].get(usize::from(slot)).filter(|s| s.table == table)?;
+            let built: &Built = match s.described {
+                Described::Transient(_) => &s.built,
+                Described::Persistent(i) => self.persistent.get(&i)?,
+                _ => return None,
+            };
+            if !built.made {
+                return None;
+            }
+            let word = *built.words.get((offset / 8) as usize)?;
+            if word == host.title_null() || word & larp_shader::emit::CONSTANTS_IN_HEAP != 0 {
+                return None;
+            }
+            let view = crate::descriptor::view(table + u64::from(offset / 8) * 32)?;
+            Some((view, word, host))
+        };
+        let entry = |kind: ResourceType, (slot, offset): (u8, u32)| {
+            t.used.iter().find(|u| {
+                u.kind == kind && u.root == RootType::Table && (u.slot, u.table_offset_dwords) == (slot, offset)
+            })?;
+            let (view, index, host) = at_slot(slot, offset)?;
+            let view = crate::descriptor::host::placed_texture(&view).unwrap_or(view);
+            let resource = match view {
+                View::Shader(r, _) | View::Unordered(r, ..) => r,
+                _ => return None,
+            };
+            let res = crate::resource::host_resource(resource as This)?;
+            // SAFETY: a live resource.
+            let desc = unsafe { res.GetDesc() };
+            Some((desc, host.gpu_handle(index)))
+        };
+        // A depth-stencil texture's view of its stencil plane is no depth.
+        let stencil_at = |(slot, offset): (u8, u32)| {
+            let Some(&Root::Table(table)) = self.roots_ref(true).get(usize::from(slot)) else {
+                return false;
+            };
+            let view = crate::descriptor::view(table + u64::from(offset) * 4);
+            let view = view.map(|v| crate::descriptor::host::placed_texture(&v).unwrap_or(v));
+            match view {
+                Some(View::Shader(_, Some(d))) => {
+                    matches!(crate::resource::pc_format(d[0]), 22 | 47) || (d[1] == 4 && d[6] == 1)
+                }
+                _ => false,
+            }
+        };
+        let depth_like = |d: &D3D12_RESOURCE_DESC| {
+            use windows::Win32::Graphics::Dxgi::Common::{
+                DXGI_FORMAT_D24_UNORM_S8_UINT, DXGI_FORMAT_D32_FLOAT, DXGI_FORMAT_D32_FLOAT_S8X24_UINT,
+                DXGI_FORMAT_R24G8_TYPELESS, DXGI_FORMAT_R32_TYPELESS, DXGI_FORMAT_R32G8X24_TYPELESS,
+            };
+            d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D
+                && matches!(
+                    d.Format,
+                    DXGI_FORMAT_R32_TYPELESS
+                        | DXGI_FORMAT_D32_FLOAT
+                        | DXGI_FORMAT_R32G8X24_TYPELESS
+                        | DXGI_FORMAT_D32_FLOAT_S8X24_UINT
+                        | DXGI_FORMAT_R24G8_TYPELESS
+                        | DXGI_FORMAT_D24_UNORM_S8_UINT
+                )
+        };
+        let at = match role {
+            Role::Resolve => LIGHT,
+            Role::Radiance => RADIANCE,
+            Role::Miss => MISS_LIGHT,
+            Role::Air => AIR,
+        };
+        // The first entry of `kind` the program reads whose resource fits.
+        let scan = |kind: ResourceType, fits: &dyn Fn(&D3D12_RESOURCE_DESC) -> bool| {
+            t.used
+                .iter()
+                .filter(|u| u.kind == kind && u.root == RootType::Table)
+                .filter(|u| kind != ResourceType::Srv || !stencil_at((u.slot, u.table_offset_dwords)))
+                .filter_map(|u| entry(kind, (u.slot, u.table_offset_dwords)))
+                .find(|(d, _)| fits(d))
+        };
+        // Variants of the miss program bind the rays' image elsewhere than
+        // the usual place: the first 2D R11G11B10 image they write (Hydra).
+        let image = match role {
+            Role::Miss => entry(ResourceType::Uav, at).or_else(|| {
+                scan(ResourceType::Uav, &|d| d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && d.Format.0 == 26)
+            }),
+            _ => entry(ResourceType::Uav, at),
+        };
+        // A 32-bit depth of twice the rays' image each way: the picture's.
+        let picture_depth = |d: &D3D12_RESOURCE_DESC, of: &D3D12_RESOURCE_DESC| {
+            use windows::Win32::Graphics::Dxgi::Common::{
+                DXGI_FORMAT_D32_FLOAT, DXGI_FORMAT_D32_FLOAT_S8X24_UINT, DXGI_FORMAT_R32_TYPELESS,
+                DXGI_FORMAT_R32G8X24_TYPELESS,
+            };
+            d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D
+                && matches!(
+                    d.Format,
+                    DXGI_FORMAT_R32_TYPELESS
+                        | DXGI_FORMAT_D32_FLOAT
+                        | DXGI_FORMAT_R32G8X24_TYPELESS
+                        | DXGI_FORMAT_D32_FLOAT_S8X24_UINT
+                )
+                && d.Width.abs_diff(of.Width * 2) <= 1
+                && u64::from(d.Height).abs_diff(u64::from(of.Height) * 2) <= 1
+        };
+        // The optional neutral probe pass (`LARP_PROBE_NEUTRAL`).
+        if role == Role::Resolve
+            && crate::ambient::neutral_level().is_some()
+            && let Some((desc, handle)) = image.as_ref()
+            && at_slot(at.0, at.1).is_some_and(|(v, ..)| match crate::descriptor::host::placed_texture(&v).unwrap_or(v) {
+                View::Unordered(_, _, words) => crate::ambient::neutral_uav(words.as_ref()),
+                _ => false,
+            })
+            && crate::ambient::neutral_after(list, role, desc, *handle)
+        {
+            return true;
+        }
+        let depth = match role {
+            Role::Resolve => (if stencil_at(DEPTH) { None } else { entry(ResourceType::Srv, DEPTH) }).or_else(|| {
+                let size = image.as_ref().map(|(d, _)| (d.Width, d.Height));
+                t.used
+                    .iter()
+                    .filter(|u| u.kind == ResourceType::Srv && u.root == RootType::Table)
+                    .filter(|u| !stencil_at((u.slot, u.table_offset_dwords)))
+                    .filter_map(|u| entry(ResourceType::Srv, (u.slot, u.table_offset_dwords)))
+                    .find(|(d, _)| depth_like(d) && size == Some((d.Width, d.Height)))
+            }),
+            Role::Miss => {
+                let of = image.as_ref().map(|(d, _)| *d);
+                (if stencil_at(MISS_DEPTH) { None } else { entry(ResourceType::Srv, MISS_DEPTH) })
+                    .filter(|(d, _)| of.as_ref().is_some_and(|of| picture_depth(d, of)))
+                    .or_else(|| {
+                        let of = of?;
+                        scan(ResourceType::Srv, &|d| picture_depth(d, &of))
+                    })
+            }
+            _ => image,
+        };
+        // The rays' image alone, for a miss program whose tables hold no
+        // depth of the picture (`crate::ambient::without_depth`, only with
+        // LARP_AMBIENT_SPECULAR_BOUND=1).
+        let without_depth = |of: &D3D12_RESOURCE_DESC, image: D3D12_GPU_DESCRIPTOR_HANDLE| {
+            role == Role::Miss
+                && of.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D
+                && of.Format.0 == 26
+                && crate::ambient::without_depth(list, &Views {
+                    image,
+                    depth: image,
+                    size: [of.Width as u32, of.Height],
+                    slices: 1,
+                    depth_size: [of.Width as u32, of.Height],
+                })
+        };
+        if role == Role::Miss && (image.is_none() || depth.is_none()) {
+            let bound = image.is_some_and(|(of, image)| without_depth(&of, image));
+            crate::ambient::note_miss(if bound { MissNote::Bound } else { MissNote::NotReady });
+            if !bound {
+                // Once per program (16 at most): what its tables hold.
+                static SEEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+                let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+                if seen.len() < 16 && !seen.contains(&p.name) {
+                    seen.push(p.name.clone());
+                    let held: Vec<String> = t
+                        .used
+                        .iter()
+                        .filter(|u| u.root == RootType::Table && matches!(u.kind, ResourceType::Uav | ResourceType::Srv))
+                        .map(|u| {
+                            let at = (u.slot, u.table_offset_dwords);
+                            match entry(u.kind, at) {
+                                Some((d, _)) => format!("{:?}{:?} {}x{} f{} dim{}", u.kind, at, d.Width, d.Height, d.Format.0, d.Dimension.0),
+                                None => format!("{:?}{:?} -", u.kind, at),
+                            }
+                        })
+                        .collect();
+                    tracing::warn!(program = %p.name, tables = %held.join("; "), "reflections stand-in: a miss program whose rays' image or depth was not found");
+                }
+            }
+            return bound;
+        }
+        let (Some((of, image)), Some((seen, depth))) = (image, depth) else {
+            // Once per role: what the program's tables hold, to find its image.
+            static SEEN: std::sync::Mutex<Vec<Role>> = std::sync::Mutex::new(Vec::new());
+            let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+            if !seen.contains(&role) {
+                seen.push(role);
+                let held: Vec<String> = t
+                    .used
+                    .iter()
+                    .filter(|u| u.root == RootType::Table && matches!(u.kind, ResourceType::Uav | ResourceType::Srv))
+                    .map(|u| {
+                        let at = (u.slot, u.table_offset_dwords);
+                        match entry(u.kind, at) {
+                            Some((d, _)) => {
+                                format!("{:?}{:?} {}x{}x{} f{} dim{}", u.kind, at, d.Width, d.Height, d.DepthOrArraySize, d.Format.0, d.Dimension.0)
+                            }
+                            None => format!("{:?}{:?} -", u.kind, at),
+                        }
+                    })
+                    .collect();
+                tracing::warn!(?role, program = %p.name, tables = %held.join("; "), "no stand-in for the indirect light: other tables");
+            }
+            return false;
+        };
+        // (R32_UINT holding R9G9B9E5; R11G11B10_FLOAT.)
+        let format = if role == Role::Resolve { 42 } else { 26 };
+        let volume = of.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D;
+        // The miss program's image is of half the picture's size, its depth
+        // (32-bit) of the whole.
+        let sizes = match role {
+            Role::Miss => picture_depth(&seen, &of),
+            _ => (seen.Width, seen.Height) == (of.Width, of.Height),
+        };
+        if of.Format.0 != format || !sizes || volume != (role == Role::Air) {
+            static TOLD: AtomicU64 = AtomicU64::new(0);
+            if TOLD.fetch_add(1, Ordering::Relaxed) < 8 {
+                tracing::warn!(?role, program = %p.name, format = of.Format.0, image = ?(of.Width, of.Height), depth = ?(seen.Width, seen.Height, seen.Format.0), "no stand-in for the indirect light: another image");
+            }
+            if without_depth(&of, image) {
+                crate::ambient::note_miss(MissNote::Bound);
+                return true;
+            }
+            if role == Role::Miss {
+                crate::ambient::note_miss(MissNote::NotReady);
+            }
+            return false;
+        }
+        static RAN: AtomicU64 = AtomicU64::new(0);
+        let ran = crate::ambient::after(list, role, &Views {
+            image,
+            depth,
+            size: [of.Width as u32, of.Height],
+            slices: u32::from(of.DepthOrArraySize),
+            depth_size: [seen.Width as u32, seen.Height],
+        });
+        if ran && RAN.fetch_add(1, Ordering::Relaxed) == 0 {
+            tracing::info!(?role, width = of.Width, height = of.Height, "stand-in for the indirect light: first pass recorded");
+        }
+        if ran && role == Role::Miss {
+            crate::ambient::note_miss(MissNote::Ran(layer));
+        }
+        ran
     }
 
     /// With the pass recorder on (`crate::passrec`), before an execution of
@@ -4554,7 +5471,7 @@ impl State {
     /// `capture::draw_bytes` (`frame-<n>-bytes.txt`).
     ///
     /// `arguments`: an indirect execution's record, read with the first
-    /// named stage. Of a dispatch only that is read.
+    /// named stage. A dispatch's views are read from the compute roots.
     #[cfg(feature = "diagnostics")]
     fn draw_bytes(&self, list: &HostList, arguments: Option<crate::capture::ByteView>) {
         let Some(wanted) = crate::capture::bytes_wanted() else { return };
@@ -4569,11 +5486,7 @@ impl State {
                 continue;
             }
             let follows: Vec<&crate::capture::Follow> = entries.flat_map(|w| &w.follows).collect();
-            let (notes, mut views) = if p.compute {
-                (vec!["a dispatch: only its arguments are read".to_owned()], Vec::new())
-            } else {
-                self.bytes_of(stage, &follows)
-            };
+            let (notes, mut views) = self.bytes_of(stage, &follows, p.compute);
             if let Some(arguments) = arguments.take() {
                 views.insert(0, arguments);
             }
@@ -4586,12 +5499,14 @@ impl State {
     /// its title address, and the host buffer and offset holding its bytes
     /// as the bind found them, or why none is read). Then, per follow, the
     /// source's word and the target's bytes at the offset it gives, or the
-    /// bytes of the view its heap pick names.
+    /// bytes of the view its heap pick names. `compute`: a dispatch's stage,
+    /// whose roots are the compute ones.
     #[cfg(feature = "diagnostics")]
     fn bytes_of(
         &self,
         stage: &crate::pipeline::host::Stage,
         follows: &[&crate::capture::Follow],
+        compute: bool,
     ) -> (Vec<String>, Vec<crate::capture::ByteView>) {
         use crate::capture::ByteView;
         // The host buffer, the offset in it, what it is, and the bytes of
@@ -4631,7 +5546,7 @@ impl State {
                     continue;
                 }
                 let name = format!("root{slot} {what}");
-                let Some(&Root::View(address, size)) = self.roots_ref(false).get(usize::from(slot)) else {
+                let Some(&Root::View(address, size)) = self.roots_ref(compute).get(usize::from(slot)) else {
                     notes.push(format!("{name}: not set"));
                     continue;
                 };
@@ -4673,7 +5588,7 @@ impl State {
         for u in t.used.iter().filter(|u| u.root == RootType::Table && u.kind != ResourceType::Sampler) {
             let kind = format!("{:?}", u.kind).to_ascii_lowercase();
             let name = format!("s{}+{} {kind}", u.slot, u.table_offset_dwords);
-            let Some(Root::Table(table)) = self.roots_ref(false).get(usize::from(u.slot)) else {
+            let Some(Root::Table(table)) = self.roots_ref(compute).get(usize::from(u.slot)) else {
                 notes.push(format!("{name}: table not set"));
                 continue;
             };
@@ -4711,7 +5626,7 @@ impl State {
             if let RootType::Other(_) = u.root {
                 continue;
             }
-            let v = self.user_value(false, u.slot, u.root, u.dword);
+            let v = self.user_value(compute, u.slot, u.root, u.dword);
             let index = if u.root == RootType::Table { v / 32 } else { v };
             let Some(view) = heap.and_then(|h| h.handle(index)).and_then(crate::descriptor::view) else {
                 continue;
@@ -4765,7 +5680,7 @@ impl State {
                     notes.push(format!("{spec}: the program has no such user data"));
                     continue;
                 };
-                let v = u64::from(self.user_value(false, u.slot, u.root, u.dword));
+                let v = u64::from(self.user_value(compute, u.slot, u.root, u.dword));
                 let slot = v & pick.slot_mask;
                 let picked = heap
                     .and_then(|h| h.handle(slot as u32))
@@ -5244,12 +6159,70 @@ impl State {
         out
     }
 
+    /// Whether this mesh draw goes to a far cascade of the sun's shadow
+    /// atlas that `LARP_SKIP_SHADOW_MESH` leaves out (counted for the frame
+    /// line). A cascade is a square cell of a depth-only target larger than
+    /// the viewport (768x3072 at low quality: four cells one above the
+    /// other, near to far); a depth-only target the viewport fills (a
+    /// lamp's shadow, a slice of an array of them) is always drawn.
+    /// Darner-nomesh-patch's `LARP_SKIP_SHADOW_MESH`, with that last rule
+    /// added: theirs also read the slice of an array of lamps' shadows as
+    /// a cascade and left the third lamp's out.
+    fn far_shadow_mesh(&self) -> bool {
+        let Some(keep) = far_shadow_keep() else {
+            return false;
+        };
+        match self.atlas_cell() {
+            Some((cell, ..)) if cell >= keep => {
+                SHADOW_LEFT_OUT.fetch_add(1, Ordering::Relaxed);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The cell of the sun's shadow atlas a draw goes to, how many cells a
+    /// row holds and their size ([`State::far_shadow_mesh`]'s rule); `None`
+    /// for any other target.
+    fn atlas_cell(&self) -> Option<(u32, u32, (u32, u32))> {
+        let (w, h) = self.depth_only_size;
+        let vp = self.viewports.first()?;
+        if w == 0 || !(vp.Width >= 1.0 && vp.Width == vp.Height) || (w as f32) < vp.Width * 1.5 && (h as f32) < vp.Height * 1.5 {
+            return None;
+        }
+        let cols = ((w as f32 / vp.Width).round() as u32).max(1);
+        let cell = ((vp.TopLeftY / vp.Height).round().max(0.0) as u32)
+            .saturating_mul(cols)
+            .saturating_add((vp.TopLeftX / vp.Width).round().max(0.0) as u32);
+        Some((cell, cols, (vp.Width.round() as u32, vp.Height.round() as u32)))
+    }
+
+    /// Whether this draw (of any kind) goes to a far cascade of the sun's
+    /// shadow atlas that rests in this frame (`LARP_SHADOW_FAR_EVERY`): it
+    /// is not recorded, and the cell keeps what its last drawing left (its
+    /// clear is narrowed to the near cells, [`far_clear`]). Counted for the
+    /// frame line.
+    fn far_shadow_resting(&self) -> bool {
+        let Some((far, generation)) = far_every() else {
+            return false;
+        };
+        let Some((cell, cols, size)) = self.atlas_cell() else {
+            return false;
+        };
+        if cell < far.keep || far_cells_draw(self.depth, self.depth_only_size, size, cols, recorded_frame(), far.every, generation) {
+            return false;
+        }
+        SHADOW_RESTED.fetch_add(1, Ordering::Relaxed);
+        true
+    }
+
     /// Runs a mesh dispatch of `x` groups on the host (the title's mesh
     /// programs are one-dimensional).
     pub(crate) fn dispatch_mesh(&mut self, list: &HostList, x: u32) {
         if self.masked_out() {
             return;
         }
+        self.corner_close_if_stores();
         // More than 65,535 groups in a dimension is undefined on the host
         // (D3D12's limit); cut to that, said once.
         let x = if x > 65_535 {
@@ -5259,6 +6232,9 @@ impl State {
         } else {
             x
         };
+        if self.far_shadow_mesh() || self.far_shadow_resting() {
+            return;
+        }
         #[cfg(feature = "diagnostics")]
         self.trace("mesh", x, 0);
         let ran = self.prepare_for(list, false, true)
@@ -5396,13 +6372,17 @@ impl State {
         let mut words = std::mem::take(&mut self.scratch.words);
         let mut starts = std::mem::take(&mut self.scratch.starts);
         let mut selected = std::mem::take(&mut self.scratch.selected);
+        let mut viewed = std::mem::take(&mut self.scratch.viewed);
+        let mut kinds = std::mem::take(&mut self.scratch.kinds);
         words.clear();
         starts.clear();
-        let lists = (&mut words, &mut starts, &mut selected);
+        let lists = (&mut words, &mut starts, &mut selected, &mut viewed, &mut kinds);
         let handle = self.stage_lists(list, t, plan, compute, made, lists);
         self.scratch.words = words;
         self.scratch.starts = starts;
         self.scratch.selected = selected;
+        self.scratch.viewed = viewed;
+        self.scratch.kinds = kinds;
         #[cfg(feature = "diagnostics")]
         if handle.is_none() {
             drawstat::add(drawstat::LIST_DROPPED, 1);
@@ -5433,7 +6413,13 @@ impl State {
         plan: &crate::pipeline::host::Plan,
         compute: bool,
         made: &mut Vec<(u8, u32)>,
-        (words, starts, selected): (&mut Vec<u32>, &mut Vec<Placed>, &mut Vec<u32>),
+        (words, starts, selected, viewed, kinds): (
+            &mut Vec<u32>,
+            &mut Vec<Placed>,
+            &mut Vec<u32>,
+            &mut Vec<(u32, ResourceType)>,
+            &mut Vec<Option<ResourceType>>,
+        ),
     ) -> Option<D3D12_GPU_DESCRIPTOR_HANDLE> {
         #[cfg(feature = "diagnostics")]
         use crate::descriptor::host::drawstat;
@@ -5444,6 +6430,13 @@ impl State {
             once!("draw: dropped, a stage reads its tables through lists without a bound view heap");
             return None;
         };
+        // `LARP_SHADOW_FAR_FREEZE`: the cell of the sun's atlas this draw
+        // goes to, if it is one (a far cell's draw here is drawn: a resting
+        // one is left out before), for the views its tables name.
+        if crate::shadowfreeze::on() {
+            let cell = if compute { None } else { self.atlas_cell().map(|(cell, ..)| cell) };
+            DRAWN_CELL.with(|c| c.set(cell));
+        }
         let host = heap.host()?;
         let heap_key = std::ptr::from_ref(heap) as usize;
         let staged_here = crate::descriptor::stage::region_in(&host.heap);
@@ -5494,6 +6487,11 @@ impl State {
                 .get(usize::from(slot))
                 .filter(|s| s.table == table)
                 .map_or(Described::None, |s| s.described);
+            // (Not while the title rewrites that table: `crate::list::thin`.)
+            let _table = match described {
+                Described::Persistent(i) => crate::list::table_reading(i),
+                _ => None,
+            };
             let at = match described {
                 Described::None => {
                     once!(
@@ -5548,15 +6546,30 @@ impl State {
             // The entries named by their bytes' place that the stage reads
             // and whose word its program takes as a slot alone
             // (`slot_views`): each with the class the layout names it as.
-            let viewed: Vec<(u32, ResourceType)> = built
-                .bytes
-                .iter()
-                .filter(|&&k| {
-                    let slot = table_plan.slot_bits.get(k as usize / 64).is_some_and(|w| w & 1 << (k % 64) != 0);
-                    (table_plan.every_slot || slot) && reads.has(u32::from(k))
-                })
-                .filter_map(|&k| Some((u32::from(k), entry_kind(*built.entries.get(usize::from(*built.at.get(k as usize)?).checked_sub(1)?)?))))
-                .collect();
+            // Its buffer kept from one table to the next and one draw to the
+            // next (larpcity/larp PR #2606), or made anew as before.
+            if crate::livetune::scratch_reuse() {
+                viewed.clear();
+            } else {
+                *viewed = Vec::new();
+            }
+            if !built.bytes.is_empty() {
+                viewed.extend(
+                    built
+                        .bytes
+                        .iter()
+                        .filter(|&&k| {
+                            let slot = table_plan.slot_bits.get(k as usize / 64).is_some_and(|w| w & 1 << (k % 64) != 0);
+                            (table_plan.every_slot || slot) && reads.has(u32::from(k))
+                        })
+                        .filter_map(|&k| {
+                            Some((
+                                u32::from(k),
+                                entry_kind(*built.entries.get(usize::from(*built.at.get(k as usize)?).checked_sub(1)?)?),
+                            ))
+                        }),
+                );
+            }
             if twins.is_empty() && viewed.is_empty() && reach as usize <= len {
                 starts.push(Placed { slot, source: Source::Table(at), len, chunk: built.chunk, offset: built.offset });
             } else {
@@ -5576,14 +6589,20 @@ impl State {
                 // entry as. A place the layout does not name has no twin:
                 // the title wrote no record there, and it reads the null
                 // slot as in the table's list.
-                let kinds: Vec<Option<ResourceType>> = twins
-                    .iter()
-                    .map(|(k, ..)| built.entries.iter().find(|&&e| e & crate::tablefill::INDEX == *k).map(|&e| entry_kind(e)))
-                    .collect();
+                if crate::livetune::scratch_reuse() {
+                    kinds.clear();
+                } else {
+                    *kinds = Vec::new();
+                }
                 if !twins.is_empty() {
+                    kinds.extend(
+                        twins
+                            .iter()
+                            .map(|(k, ..)| built.entries.iter().find(|&&e| e & crate::tablefill::INDEX == *k).map(|&e| entry_kind(e))),
+                    );
                     crate::halves::add(crate::halves::N::Fresh, 1);
                 }
-                for ((k, view, twin), kind) in twins.iter().zip(kinds) {
+                for ((k, view, twin), &kind) in twins.iter().zip(kinds.iter()) {
                     let Some(kind) = kind else {
                         continue;
                     };
@@ -5595,7 +6614,7 @@ impl State {
                 if table_plan.every_slot {
                     crate::tablefill::add(crate::tablefill::N::ByteViewsEvery, viewed.len() as u64);
                 }
-                for (k, kind) in viewed {
+                for &(k, kind) in viewed.iter() {
                     let word = self.view_entry(list, host, heap_key, table + u64::from(k) * 32, kind)?;
                     if let Some(w) = words.get_mut(start + k as usize) {
                         *w = word;
@@ -6228,6 +7247,15 @@ impl State {
             count(null_kind);
             return Some(Entry { word: host.title_null(), owed: false, lasts: Lasts::List, own: Own::None });
         }
+        // `LARP_SHADOW_FAR_FREEZE`: the sun's cascades' constant views, seen
+        // here whichever way the entry is read after (most lie in the fed
+        // heap, read in the heap view with no copy of the list's).
+        if kind == ResourceType::Cbv
+            && crate::shadowfreeze::on()
+            && let Some(View::Constant(address, size)) = crate::descriptor::view(handle)
+        {
+            crate::shadowfreeze::seen(list, address, size, DRAWN_CELL.with(std::cell::Cell::get));
+        }
         let record = crate::descriptor::staged_record(handle);
         // Named by the list already, with nothing left to make readable (or
         // nothing to make readable now: the stage does not read it).
@@ -6428,6 +7456,19 @@ impl State {
         handle: u64,
         kind: ResourceType,
     ) -> Option<u32> {
+        // The same record again in this list: its slot, made then and held
+        // until the list has run, is used again; the view's memory is made
+        // readable for this use as before. (VODKA skips that too; kept here:
+        // a buffer view's copy may need its refresh again.)
+        let key = crate::livetune::byte_views_on().then(|| (heap_key, crate::descriptor::read_record::<8>(handle), kind));
+        if let Some(key) = &key
+            && let Some(&index) = self.byte_views.get(key)
+        {
+            if let Some(view) = crate::descriptor::view(handle) {
+                readable(list, kind, &view, None);
+            }
+            return Some(index);
+        }
         let Some(view) = crate::descriptor::view(handle) else {
             return Some(host.title_null());
         };
@@ -6437,6 +7478,9 @@ impl State {
         }
         readable(list, kind, &view, None);
         crate::tablefill::add(crate::tablefill::N::ByteViews, 1);
+        if let Some(key) = key {
+            self.byte_views.insert(key, index);
+        }
         Some(index)
     }
 
@@ -6625,9 +7669,10 @@ impl State {
         first: u32,
         first_instance: u32,
     ) {
-        if self.masked_out() {
+        if self.masked_out() || self.far_shadow_resting() {
             return;
         }
+        self.corner_close_if_stores();
         #[cfg(feature = "diagnostics")]
         self.trace("draw", vertices, first);
         if crate::hudless::wanted() {
@@ -6933,9 +7978,10 @@ impl State {
         base: i32,
         first_instance: u32,
     ) {
-        if self.masked_out() {
+        if self.masked_out() || self.far_shadow_resting() {
             return;
         }
+        self.corner_close_if_stores();
         #[cfg(feature = "diagnostics")]
         self.trace("indexed", indices, first);
         // Indexed rectangles are drawn by the rectangle geometry stage
@@ -7062,6 +8108,10 @@ impl State {
             ));
             return false;
         }
+        if kind == DISPATCH && self.sky_miss_left_out(p) {
+            once!("reflections' miss program left out for opaque and transparent surfaces (raymiss=1 in LARP_AMBIENT_LIVE runs it)");
+            return false;
+        }
         let len = u64::from(stride) * u64::from(max.max(1));
         let Some(args) = self.memo.find(arguments, len, Asker::Indirect) else {
             why("arguments outside title buffers");
@@ -7077,6 +8127,9 @@ impl State {
             },
             None => None,
         };
+        if kind == MESH && self.far_shadow_mesh() || kind != DISPATCH && self.far_shadow_resting() {
+            return true;
+        }
         let Some(signature) = matches!(kind, DRAW | INDEXED | DISPATCH | MESH)
             .then(|| host_signature(kind, stride))
             .flatten()
@@ -7085,6 +8138,39 @@ impl State {
             return false;
         };
         let offset = args.offset(arguments);
+        // What may write arguments ends the open batch of corner records.
+        if kind == DISPATCH {
+            self.corner = None;
+        } else {
+            self.corner_close_if_stores();
+        }
+        // A mesh record whose pipeline the mesh shader patch draws as corners
+        // (`crate::meshemu`): converted on the card with the others of its
+        // batch into a draw record, and executed with a draw signature while
+        // the mesh pipeline is bound, where the patch puts its corner
+        // pipeline: one step on the card, not three (ported from AMRIATO).
+        if kind == MESH && max == 1 && count.is_none() {
+            let vertices = crate::meshemu::corner(&p.pso);
+            if vertices != 0
+                && let Some(draw) = host_signature(DRAW, crate::meshemu::SLOT)
+            {
+                args.refresh(list, arguments, len, Ask::sized(Who::Indirect, len));
+                if let Some((scratch, at, _opened)) = self.corner_place(list, &args, offset, vertices) {
+                    if !self.prepare_for(list, false, true) {
+                        why("prepare failed");
+                        return false;
+                    }
+                    #[cfg(not(feature = "diagnostics"))]
+                    list.note_program(|| self.program_text("indirect corner"));
+                    // SAFETY: an open list with everything set; the scratch
+                    // buffer is the list's, the signature cached.
+                    unsafe { list.list.ExecuteIndirect(&draw, 1, &scratch, at, None, 0) };
+                    crate::meshemu::DRAWN.fetch_add(1, Ordering::Relaxed);
+                    DRAWN.fetch_add(1, Ordering::Relaxed);
+                    return true;
+                }
+            }
+        }
         // A dispatch by a program that takes the number of its first group,
         // which may have more groups than the host runs in one dimension:
         // in parts if its program's record can pass that
@@ -7157,6 +8243,9 @@ impl State {
             why("prepare failed");
             return false;
         }
+        if kind == DISPATCH && self.miss_replaced_here(list, p) {
+            return true;
+        }
         #[cfg(feature = "diagnostics")]
         list.note_op(|| {
             self.op_text(format!("indirect kind {kind} max {max} at {arguments:#x}"), kind == DISPATCH)
@@ -7184,6 +8273,10 @@ impl State {
         let recorded = self.record_before(list, kind == DISPATCH, || {
             format!("indirect kind {kind} max {max} stride {stride} at {arguments:#x}{}", if parts.is_some() { " in parts" } else { "" })
         });
+        let tiles_barrier = p.tiles_barrier && crate::livetune::tiles_barrier_on();
+        if tiles_barrier {
+            uav_barrier(list);
+        }
         // SAFETY: an open list with everything set; the scratch buffer and
         // host copies are kept alive by the list, and the signature is cached.
         unsafe {
@@ -7206,12 +8299,37 @@ impl State {
                 )
             }
         };
+        if tiles_barrier {
+            uav_barrier(list);
+        }
         #[cfg(feature = "diagnostics")]
         crate::passrec::after(list, recorded);
         #[cfg(feature = "diagnostics")]
         self.cells_after(list, cells);
         #[cfg(feature = "diagnostics")]
         self.note_views(list, kind == DISPATCH, Some(if parts.is_some() { None } else { Some((arguments, len)) }));
+        // The stand-in for the indirect light after an indirect dispatch of
+        // its programs too (larp port): the direct hook alone saw only some
+        // of the resolves.
+        if kind == DISPATCH
+            && let Some(role) = p.stages.first().and_then(|s| s.shader.ambient)
+        {
+            let resolve = role == crate::ambient::Role::Resolve;
+            if resolve {
+                ambient_count(1);
+            }
+            if crate::ambient::on(role) {
+                if self.ambient(list, p, role) {
+                    self.host_pipeline = 0;
+                    self.host_roots[1] = 0;
+                    if resolve {
+                        ambient_count(2);
+                    }
+                } else if resolve {
+                    ambient_count(3);
+                }
+            }
+        }
         if kind == DISPATCH {
             DISPATCHED.fetch_add(1, Ordering::Relaxed);
         } else {
@@ -8626,4 +9744,17 @@ mod picks_tests {
             "bench_published_spans_vs_rebuild (80k slots, 6.4k copies, {PASSES} passes): naive_spans={naive_spans_us:.2} us/pass, cached_spans={cached_spans_us:.2} us/pass, take_put_1k={take_put_us:.2} us/pass, update_noop_1k={update_noop_us:.2} us/pass"
         );
     }
+}
+
+/// A global UAV barrier on `list`: every unordered-access write before it is
+/// done before any after it (`tiled_lighting:CS_MaterialTilesInitial`,
+/// `crate::pipeline::host::TILES_INITIAL`; larpcity/larp PR #4576).
+fn uav_barrier(list: &HostList) {
+    // SAFETY: an open list; a global UAV barrier names no resource.
+    unsafe {
+        list.list.ResourceBarrier(&[D3D12_RESOURCE_BARRIER {
+            Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
+            ..Default::default()
+        }])
+    };
 }

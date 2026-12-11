@@ -495,6 +495,30 @@ impl Module {
         }).collect()
     }
 
+    /// The value of `v` if it is an integer constant or a sum of them (32
+    /// bits, wrapping), looked through at most 8 adds deep.
+    pub fn int_sum(&self, v: V) -> Option<u32> {
+        fn sum(m: &Module, v: V, depth: u32) -> Option<u32> {
+            match m.add_operands(v) {
+                Some(_) if depth == 0 => None,
+                Some((a, b)) => Some(sum(m, a, depth - 1)?.wrapping_add(sum(m, b, depth - 1)?)),
+                None => m.int_value(v).map(|x| x as u32),
+            }
+        }
+        sum(self, v, 8)
+    }
+
+    /// The operands of `v` if it is an integer add (`a + b`).
+    pub fn add_operands(&self, v: V) -> Option<(V, V)> {
+        match v {
+            V::Inst(i) => match self.insts[i as usize].op {
+                Op::Bin(Bin::Add, a, b) => Some((a, b)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// Gives constant `old` the content of `new` (both stay valid).
     pub fn replace_const(&mut self, old: V, new: V) {
         if let (V::Const(o), V::Const(n)) = (old, new) {
@@ -1489,6 +1513,33 @@ impl Writer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `LARP_SHADER_RAW_LOADS` (after JonasGMorsch 9ac8262): a constant
+    /// offset is found through adds of constants, not through anything else.
+    #[test]
+    fn int_sum_sees_through_adds_of_constants() {
+        let mut m = Module::default();
+        let void = m.void();
+        let i32t = m.int(32);
+        let fty = m.func_ty(void, vec![]);
+        m.ptr(fty);
+        let _main = m.function("main", fty, None, true);
+        let b = m.new_block();
+        let (four, eight, max) = (m.i32(4), m.i32(8), m.i32(u32::MAX));
+        let sum = m.bin(b, Bin::Add, four, eight);
+        let more = m.bin(b, Bin::Add, sum, max);
+        assert_eq!(m.int_sum(four), Some(4));
+        assert_eq!(m.int_sum(sum), Some(12));
+        assert_eq!(m.int_sum(more), Some(11));
+        assert_eq!(m.add_operands(sum), Some((four, eight)));
+        let x = m.phi(b, i32t);
+        let base = m.bin(b, Bin::Add, x, four);
+        assert_eq!(m.int_sum(base), None);
+        assert_eq!(m.add_operands(base), Some((x, four)));
+        let product = m.bin(b, Bin::Mul, four, eight);
+        assert_eq!(m.int_sum(product), None);
+        assert_eq!(m.add_operands(product), None);
+    }
 
     #[test]
     fn writer_record_bytes_and_finish_match_reference() {

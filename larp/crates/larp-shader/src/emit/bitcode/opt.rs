@@ -70,6 +70,13 @@ pub const FIRST: u32 = 32;
 pub const MODULE: u32 = DEAD | FOLD | REUSE | FACTS | LOADS | FIXED;
 /// Every pass.
 pub const ALL: u32 = MODULE | FIRST;
+/// Small pure diamonds made straight code with `select`s, after the rounds
+/// and with [`FOLD`] and [`DEAD`] (`Module::fold_simple_diamonds`, from the
+/// VODKA fork). Not in [`ALL`]: only with `LARP_SHADER_DIAMONDS=1`.
+pub const DIAMONDS: u32 = 1 << 13;
+/// The passes outside [`ALL`], each turned on by a switch of its own
+/// (`emit::shader_opt`).
+pub const EXTRA: u32 = DIAMONDS;
 
 /// What the instructions a module writes use, of the features a shader
 /// declares by flag (the validator's "flags must match usage").
@@ -493,6 +500,15 @@ impl Module {
                     break;
                 }
             }
+        }
+        if passes & (DIAMONDS | FOLD | DEAD) == DIAMONDS | FOLD | DEAD {
+            // Dead code out of the arms first: only what is left counts.
+            let effects = effects.as_deref().expect("effects computed");
+            if !dead_clean {
+                self.drop_dead_insts(effects);
+            }
+            self.fold_simple_diamonds();
+            dead_clean = false;
         }
         if passes & DEAD != 0 {
             if !dead_clean {
@@ -1720,6 +1736,168 @@ impl Module {
 
         any_changed
     }
+
+    /// [`DIAMONDS`]: a two-arm diamond whose arms hold at most four
+    /// instructions between them, none that reads memory, calls or divides,
+    /// becomes straight code ending in `select`s for its joins. Only where an
+    /// arm extracts a field or the branch tests `x < 0` (the `in_heap` view
+    /// shift diamonds). From the VODKA fork (skuza-oss/vodka 6d08b4d,
+    /// `fold_simple_diamonds`, after OceanDrive 73a5cfdb78).
+    fn fold_simple_diamonds(&mut self) {
+        for _ in 0..8 {
+            if self.blocks.len() < 3 {
+                break;
+            }
+            let reached = self.reached();
+            let mut incoming_edges = vec![0usize; self.blocks.len()];
+            for (b, block) in self.blocks.iter().enumerate() {
+                if !reached[b] {
+                    continue;
+                }
+                for &to in successors(block.term).iter() {
+                    incoming_edges[to] += 1;
+                }
+            }
+            let mut touched = vec![false; self.blocks.len()];
+            let mut repl = vec![None; self.insts.len()];
+            let mut changed = false;
+
+            for entry in 0..self.blocks.len() {
+                if !reached[entry] || touched[entry] {
+                    continue;
+                }
+                let Some(Term::CondBr(cond, t, f)) = self.blocks[entry].term else {
+                    continue;
+                };
+                if t == f {
+                    continue;
+                }
+                let is_arm = |b: usize, m: usize, incoming: &[usize], touched: &[bool]| {
+                    b != 0
+                        && b != entry
+                        && b != m
+                        && !touched[b]
+                        && incoming[b] == 1
+                        && self.blocks[b].phis.is_empty()
+                        && matches!(self.blocks[b].term, Some(Term::Br(x)) if x == m)
+                };
+                let Some(Term::Br(m)) = self.blocks[t].term else {
+                    continue;
+                };
+                if m == 0
+                    || m == entry
+                    || touched[m]
+                    || !is_arm(t, m, &incoming_edges, &touched)
+                    || !is_arm(f, m, &incoming_edges, &touched)
+                {
+                    continue;
+                }
+                let pure_inst = |i: u32| {
+                    matches!(
+                        &self.insts[i as usize].op,
+                        Op::Extract(..) | Op::Cast(..) | Op::Cmp(..) | Op::Select(..)
+                    ) || matches!(
+                        &self.insts[i as usize].op,
+                        Op::Bin(op, ..) if !matches!(op, Bin::SDiv | Bin::UDiv | Bin::URem)
+                    )
+                };
+                let tb = &self.blocks[t].body;
+                let fb = &self.blocks[f].body;
+                if tb.len() + fb.len() > 4 || !tb.iter().all(|&i| pure_inst(i)) || !fb.iter().all(|&i| pure_inst(i)) {
+                    continue;
+                }
+                let has_extract = tb
+                    .iter()
+                    .chain(fb.iter())
+                    .any(|&i| matches!(self.insts[i as usize].op, Op::Extract(..)));
+                let is_in_heap_cmp = match cond {
+                    V::Inst(c) => matches!(
+                        self.insts[c as usize].op,
+                        Op::Cmp(pred::SLT, _, zero) if self.int_k(zero) == Some((32, 0))
+                    ),
+                    _ => false,
+                };
+                if !has_extract && !is_in_heap_cmp {
+                    continue;
+                }
+
+                let mut phi_pairs = Vec::with_capacity(self.blocks[m].phis.len());
+                let mut phis_ok = true;
+                for &p in &self.blocks[m].phis {
+                    let Op::Phi(incoming) = &self.insts[p as usize].op else {
+                        phis_ok = false;
+                        break;
+                    };
+                    let vt = incoming.iter().rfind(|&&(_, from)| from == t).map(|&(v, _)| v);
+                    let vf = incoming.iter().rfind(|&&(_, from)| from == f).map(|&(v, _)| v);
+                    let (Some(vt), Some(vf)) = (vt, vf) else {
+                        phis_ok = false;
+                        break;
+                    };
+                    let ty = self.insts[p as usize].ty;
+                    let select_legal =
+                        matches!(self.types[ty.0 as usize], TypeDef::Int(_) | TypeDef::Float | TypeDef::Double);
+                    if vt != vf && !select_legal {
+                        phis_ok = false;
+                        break;
+                    }
+                    phi_pairs.push((p, vt, vf));
+                }
+                if !phis_ok {
+                    continue;
+                }
+
+                let arm_t = std::mem::take(&mut self.blocks[t]);
+                self.blocks[entry].body.extend(arm_t.body);
+                let arm_f = std::mem::take(&mut self.blocks[f]);
+                self.blocks[entry].body.extend(arm_f.body);
+                touched[t] = true;
+                touched[f] = true;
+
+                let mut remaining_phis = Vec::new();
+                for (p, vt, vf) in phi_pairs {
+                    let sel = if vt == vf { vt } else { self.select(entry, cond, vt, vf) };
+                    let Op::Phi(incoming) = &mut self.insts[p as usize].op else {
+                        unreachable!()
+                    };
+                    incoming.retain(|&(_, from)| reached[from] && from != t && from != f);
+                    if incoming.is_empty() {
+                        repl[p as usize] = Some(sel);
+                    } else {
+                        incoming.push((sel, entry));
+                        remaining_phis.push(p);
+                    }
+                }
+                self.blocks[m].phis = remaining_phis;
+                self.blocks[entry].term = Some(Term::Br(m));
+                incoming_edges[m] = incoming_edges[m].saturating_sub(1);
+                touched[entry] = true;
+                touched[m] = true;
+                changed = true;
+            }
+
+            if !changed {
+                break;
+            }
+            if repl.iter().any(Option::is_some) {
+                repl.resize(self.insts.len(), None);
+                // Everything that read a replaced join reads its `select`.
+                for blk in &mut self.blocks {
+                    blk.phis.retain(|&p| repl[p as usize].is_none());
+                    if let Some(Term::CondBr(c, t, f)) = blk.term {
+                        blk.term = Some(Term::CondBr(resolve(&repl, c), t, f));
+                    }
+                }
+                let (blocks, insts) = (&self.blocks, &mut self.insts);
+                for blk in blocks {
+                    for &i in blk.phis.iter().chain(&blk.body) {
+                        map_operands(&mut insts[i as usize].op, |v| resolve(&repl, v));
+                    }
+                }
+            }
+        }
+    }
+
 
     /// Whether instruction `i` must stay whatever reads it.
     fn has_effect(&self, effects: &[Effect], i: u32) -> bool {
@@ -3240,6 +3418,47 @@ mod tests {
             assert_eq!(b1, b2, "optimise(ALL) not idempotent on seed {seed}");
         }
     }
+
+
+    /// [`DIAMONDS`]: an `in_heap` diamond (`x < 0`) with one pure
+    /// instruction per arm becomes a `select` in the entry block; without
+    /// it, the branch stays.
+    #[test]
+    fn simple_diamond_becomes_a_select() {
+        let build = || {
+            let mut k = kit();
+            let i32t = k.m.int(32);
+            let (k0, k1, k2) = (k.m.i32(0), k.m.i32(1), k.m.i32(2));
+            let x = k.m.call(k.b, k.reads, vec![k0, k0]);
+            let c = k.m.cmp(k.b, pred::SLT, x, k0);
+            let (t, f, m) = (k.m.new_block(), k.m.new_block(), k.m.new_block());
+            k.m.terminate(k.b, Term::CondBr(c, t, f));
+            let a = k.m.bin(t, Bin::Add, x, k1);
+            k.m.terminate(t, Term::Br(m));
+            let b = k.m.bin(f, Bin::Xor, x, k2);
+            k.m.terminate(f, Term::Br(m));
+            let p = k.m.phi(m, i32t);
+            k.m.set_phi(p, vec![(a, t), (b, f)]);
+            k.m.call(m, k.writes, vec![p, k0]);
+            k.m.terminate(m, Term::Ret);
+            (k, m)
+        };
+        let (mut kept, _) = build();
+        kept.m.optimise(ALL);
+        assert!(matches!(kept.m.blocks[kept.b].term, Some(Term::CondBr(..))));
+        kept.m.write();
+        for passes in [ALL | DIAMONDS] {
+            let (mut k, m) = build();
+            k.m.optimise(passes);
+            let reached = k.m.reached();
+            let stored = stores(&k.m, if reached[m] { m } else { k.b });
+            assert!(!matches!(k.m.blocks[k.b].term, Some(Term::CondBr(..))), "{passes:#x}");
+            let V::Inst(sel) = stored[0][0] else { panic!("{passes:#x}: {stored:?}") };
+            assert!(matches!(k.m.insts[sel as usize].op, Op::Select(..)), "{passes:#x}");
+            k.m.write();
+        }
+    }
+
 
     #[test]
     fn loads_lanes_reuse_after_coalesce_but_not_across_join() {

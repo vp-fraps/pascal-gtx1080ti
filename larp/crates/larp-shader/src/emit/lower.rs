@@ -99,6 +99,17 @@ pub(crate) struct Parts<'a> {
     pub mesh_stride: u32,
 }
 
+/// `LARP_NAN_SCRUB=1` (off by default): a colour a pixel program writes and
+/// a float image store are 0 where they are NaN or an infinity
+/// ([`Lower::scrub_nan`]). One of [`crate::SWITCHES`], so it is part of
+/// what a kept translation was made with. Ported from AMRIATO 0.8q
+/// (`VICTORY_NAN_SCRUB`, after trustno1-coder/VIctory-NVIDIA 77e13a9,
+/// GPL-3.0-or-later).
+pub fn nan_scrub() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("LARP_NAN_SCRUB").is_some_and(|v| v == "1"))
+}
+
 enum Stop {
     /// A phi whose incoming value has no DXIL form was read: redo with it missing.
     Retry(Value, Why),
@@ -760,6 +771,9 @@ struct Lower<'a> {
     /// Each [`Atom::QuadLive`] as its kill's branch takes it ([`Self::quad_live`]), and
     /// those taken as true there.
     quad_live: HashMap<Value, V>,
+    /// By console block: it lies on a cycle of the control flow
+    /// ([`Self::in_loop`]).
+    looped: HashMap<usize, bool>,
     quad_live_on: HashSet<Value>,
     /// [`quad_blocks`], made at the first kill.
     quad_whole: Option<Option<Vec<bool>>>,
@@ -2360,6 +2374,36 @@ pub fn host_float_bits() -> u32 {
 
 #[cfg(test)]
 thread_local! {
+    /// For tests on this thread: [`f16_rtz_native`] on or off, whatever the environment and host.
+    static TEST_F16_RTZ_NATIVE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn set_test_f16_rtz_native(on: Option<bool>) -> Option<bool> {
+    TEST_F16_RTZ_NATIVE.replace(on)
+}
+
+/// Whether f32 -> f16 conversions rounded toward zero (`v_cvt_pkrtz_f16_f32`, and
+/// 16-bit results where MODE says toward zero) use the host's own
+/// `dx.op.legacyF32ToF16` (SM5's `f32tof16`) instead of ~25 integer instructions on the
+/// bits (`LARP_SHADER_F16_RTZ=1`, `on`, `true` or `yes`; off by default; NVIDIA only,
+/// [`set_host_nvidia`]). D3D lets `f32tof16` round toward zero and NVIDIA's does; a NaN's
+/// payload is put back as the bit path keeps it. One of [`crate::SWITCHES`].
+/// (GTX10 pack: larpcity/larp #5343, `LARP_F16_RTZ_NATIVE` there; the same idea as #1512.)
+pub fn f16_rtz_native() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_F16_RTZ_NATIVE.get() {
+        return on;
+    }
+    static ASKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ASKED.get_or_init(|| {
+        std::env::var("LARP_SHADER_F16_RTZ")
+            .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"))
+    }) && HOST_NVIDIA.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(test)]
+thread_local! {
     /// For tests on this thread: [`host_uses_wave32`] as if the host's widest wave were 32
     /// lanes (`Some(true)`) or 64 (`Some(false)`), whatever [`set_host_max_wave`] said.
     pub(super) static TEST_HOST_WAVE32: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
@@ -3213,6 +3257,7 @@ impl<'a> Lower<'a> {
             meets: Vec::new(),
             every: &fixed.every,
             quad_live: HashMap::new(),
+            looped: HashMap::new(),
             quad_live_on: HashSet::new(),
             quad_whole: None,
             quad_pos: None,
@@ -5148,6 +5193,25 @@ impl<'a> Lower<'a> {
         )
     }
 
+    /// With `LARP_NAN_SCRUB=1` ([`nan_scrub`]), `f`, or 0 where it is NaN
+    /// or an infinity. On the colours pixel programs write and on float
+    /// image stores: one bad value that reaches the title's bloom, blur or
+    /// temporal upscaler spreads into coloured specks and black patches that
+    /// stay in its history (seen on a GTX 1080: red, green and blue specks
+    /// on lit faces, eyes and neon). Not what the console does: a switch.
+    fn scrub_nan(&mut self, f: V) -> V {
+        if !nan_scrub() {
+            return f;
+        }
+        let c = self.cur;
+        // |f| >= inf, unordered: true for NaN too.
+        let a = self.unary(6, f);
+        let inf = self.s.m.f32(0x7f80_0000);
+        let bad = self.s.m.cmp(c, pred::UGE, a, inf);
+        let zero = self.s.m.f32(0);
+        self.s.m.select(c, bad, zero, f)
+    }
+
     fn binary(&mut self, op: u32, a: V, b: V) -> V {
         self.s.op(
             self.cur,
@@ -5306,6 +5370,31 @@ impl<'a> Lower<'a> {
         self.as_float(rb)
     }
 
+    /// [`Self::f16_bits`] toward zero by the host's `legacyF32ToF16` ([`f16_rtz_native`]).
+    fn f16_bits_rtz_native(&mut self, f: V) -> V {
+        let c = self.cur;
+        let i32t = self.s.t.i32;
+        let r = self.s.op(c, "legacyF32ToF16", Attr::ReadNone, i32t, 130, &[f]);
+        // The host's conversion makes every NaN one NaN; the bit path keeps the sign
+        // and the top of the payload, quieted (as RDNA2 converts).
+        let x = self.as_int(f);
+        let k = |l: &mut Self, v: u32| l.s.m.i32(v);
+        let (k13, k16) = (k(self, 13), k(self, 16));
+        let t = self.s.m.bin(c, Bin::LShr, x, k16);
+        let m = k(self, 0x8000);
+        let sign = self.s.m.bin(c, Bin::And, t, m);
+        let m = k(self, 0x7FFF_FFFF);
+        let a = self.s.m.bin(c, Bin::And, x, m);
+        let infinity = k(self, 0x7F80_0000);
+        let is_nan = self.s.m.cmp(c, pred::IUGT, a, infinity);
+        let payload = self.s.m.bin(c, Bin::LShr, a, k13);
+        let (low10, quiet) = (k(self, 0x3FF), k(self, 0x7E00));
+        let payload = self.s.m.bin(c, Bin::And, payload, low10);
+        let nan = self.s.m.bin(c, Bin::Or, payload, quiet);
+        let nan = self.s.m.bin(c, Bin::Or, nan, sign);
+        self.s.m.select(c, is_nan, nan, r)
+    }
+
     /// `f` narrowed to an f16 in the low bits as the console's 16-bit float results are:
     /// rounded as MODE's field for them says at this point ([`round16`]), toward zero
     /// where the program set that (the title does around its 16-bit interpolation), else
@@ -5326,6 +5415,15 @@ impl<'a> Lower<'a> {
     /// to a zero either way); an overflow is infinity to nearest, the largest half toward
     /// zero; a NaN keeps the top of its payload, quieted (as RDNA2 converts).
     fn f16_bits(&mut self, f: V, rtz: bool) -> V {
+        if rtz && f16_rtz_native() {
+            return self.f16_bits_rtz_native(f);
+        }
+        if !rtz && super::f16_rne() {
+            // The nearest-even branches below are kept as the reference this
+            // conversion-free form must match; `rne_tests` compares them.
+            // (`LARP_SHADER_F16_RNE`: off, they are the translation, as before.)
+            return self.f16_bits_rne(f);
+        }
         let c = self.cur;
         let x = self.as_int(f);
         let k = |l: &mut Self, v: u32| l.s.m.i32(v);
@@ -5395,6 +5493,64 @@ impl<'a> Lower<'a> {
         let nan = self.s.m.bin(c, Bin::Or, payload, quiet);
         let r = self.s.m.select(c, is_nan, nan, r);
         self.s.m.bin(c, Bin::Or, r, sign)
+    }
+
+    /// [`Self::f16_bits`] to nearest even, on every host, with no conversion instruction
+    /// (17 DXIL operations against the bit path's 42; issue 3299). `s = |f| + C` with
+    /// `C = 2^(max(e, -14) + 13)` stays in C's binade, where one f32 ULP is one f16 ULP at
+    /// f's exponent (2^-24 in the f16 denormal range) and C is an even multiple of it, so
+    /// the `fadd` rounds |f| to the f16 grid, ties to even. Inside one binade the bits are
+    /// affine in the value, and so are the f16 bits: with `n` the biased exponent, at least
+    /// 113, `half = bits(s) - bits(C) + (n - 113) * 2^10`. f16 denormals (`n = 113`) are
+    /// `bits(s) - bits(C)`; the carry out of the binade is the next exponent, and |f|
+    /// clamped to 65520 carries to infinity (the clamp also takes infinity and NaN there).
+    /// An f32 denormal that the `fadd` flushes reads as zero, which is its f16 result too.
+    /// It needs only a correctly rounded `fadd`, as the pre-round of #2575 does. The same
+    /// bits as the bit path for all 2^32 inputs on the CPU (with and without FTZ) and on an
+    /// RTX 5070 Ti (driver 610.88); `rne_tests` checks the model below.
+    fn f16_bits_rne(&mut self, f: V) -> V {
+        let c = self.cur;
+        let k = |l: &mut Self, v: u32| l.s.m.i32(v);
+        let i32t = self.s.t.i32;
+        let x = self.as_int(f);
+        let m = k(self, 0x7FFF_FFFF);
+        let a = self.s.m.bin(c, Bin::And, x, m);
+        let top = k(self, 0x477F_F000);
+        let ac = self.s.op(c, "binary.i32", Attr::ReadNone, i32t, 40, &[a, top]); // UMin
+        let k23 = k(self, 23);
+        let n = self.s.m.bin(c, Bin::LShr, ac, k23);
+        let lo = k(self, 113);
+        let n = self.s.op(c, "binary.i32", Attr::ReadNone, i32t, 39, &[n, lo]); // UMax
+        let cb = self.s.m.bin(c, Bin::Shl, n, k23);
+        let k13 = k(self, 13 << 23);
+        let cb = self.s.m.bin(c, Bin::Add, cb, k13);
+        let (af, cf) = (self.as_float(ac), self.as_float(cb));
+        // This add must stay a plain, flagless fadd: fast-math flags or a
+        // (a + C) - C fold would break the exact rounding below.
+        let s = self.s.m.bin(c, Bin::Add, af, cf);
+        let s = self.as_int(s);
+        let step = k(self, F16_RNE_STEP);
+        let h = self.s.m.bin(c, Bin::Mul, n, step);
+        let h = self.s.m.bin(c, Bin::Add, h, s);
+        // A NaN keeps the top of its payload, quieted: ((a >> 13) | 0x200) - 0x38000 is
+        // 0x7E00 | a[22:13]. Both arms carry +K, taken off with the sign below.
+        let infinity = k(self, 0x7F80_0000);
+        let is_nan = self.s.m.cmp(c, pred::IUGT, a, infinity);
+        let k13 = k(self, 13);
+        let p = self.s.m.bin(c, Bin::LShr, a, k13);
+        let quiet = k(self, 0x200);
+        let p = self.s.m.bin(c, Bin::Or, p, quiet);
+        let nk = k(self, F16_RNE_K.wrapping_sub(0x38000));
+        let nan = self.s.m.bin(c, Bin::Add, p, nk);
+        let h = self.s.m.select(c, is_nan, nan, h);
+        // The half is below 0x8000, so its sign is added.
+        let k16 = k(self, 16);
+        let t = self.s.m.bin(c, Bin::LShr, x, k16);
+        let sm = k(self, 0x8000);
+        let sign = self.s.m.bin(c, Bin::And, t, sm);
+        let mk = k(self, F16_RNE_K.wrapping_neg());
+        let sign = self.s.m.bin(c, Bin::Add, sign, mk);
+        self.s.m.bin(c, Bin::Add, h, sign)
     }
 
     /// `(a >> off[4:0]) & ((1 << width) - 1)`, sign-extended from the field's
@@ -6918,6 +7074,29 @@ impl<'a> Lower<'a> {
         Ok(q)
     }
 
+    /// Whether console block `b` lies on a cycle of the control flow: it
+    /// reaches itself through its predecessors (found once per block asked).
+    fn in_loop(&mut self, b: usize) -> bool {
+        if let Some(&found) = self.looped.get(&b) {
+            return found;
+        }
+        let blocks = &self.x.p.blocks;
+        let mut seen = vec![false; blocks.len()];
+        let mut work: Vec<usize> = blocks[b].preds.clone();
+        let mut found = false;
+        while let Some(q) = work.pop() {
+            if q == b {
+                found = true;
+                break;
+            }
+            if !std::mem::replace(&mut seen[q], true) {
+                work.extend(&blocks[q].preds);
+            }
+        }
+        self.looped.insert(b, found);
+        found
+    }
+
     /// [from larp/main 9d5ce7a8] `v_readfirstlane_b32`'s result `first` of `own` in a pixel
     /// shader: a helper lane takes its own value instead.
     ///
@@ -6928,8 +7107,13 @@ impl<'a> Lower<'a> {
     /// runs to [`LOOP_LIMIT`] in every such lane: draws of 0.3 to 1.3 s each, then DEVICE_HUNG.
     /// With its own value a helper lane matches in the first pass and leaves; what a helper lane
     /// computes only feeds derivatives, and its stores are dropped.
+    ///
+    /// With `LARP_SHADER_RAW_LOADS=1` ([`super::raw_loads`]), only inside a loop: elsewhere no lane waits on a match, and the first
+    /// lane's value, the same in every lane as on the console, keeps what
+    /// is computed from it uniform for the host compiler (an offset of
+    /// constants read through it stays a scalar load, not a load per lane).
     fn helper_reads_own(&mut self, own: V, first: V) -> V {
-        if !self.s.pixel {
+        if !self.s.pixel || (super::raw_loads() && !self.in_loop(self.cur_ir)) {
             return first;
         }
         let c = self.cur;
@@ -8574,29 +8758,8 @@ impl<'a> Lower<'a> {
             let h = self.handle(site, src, false, (11, 0))?;
             // The bytes the host's raw view begins early by (`view_shift`).
             let shift = self.view_shift(src)?;
-            let mut raw = Vec::new();
-            for k in 0..count {
-                let b = self.cur;
-                let off = self.s.m.i32(4 * k);
-                let a = self.s.m.bin(b, Bin::Add, addr, off);
-                let a = match shift {
-                    Some(shift) => self.shifted(a, shift),
-                    None => a,
-                };
-                let mask = self.s.m.i8(1);
-                let (u, al) = (self.s.m.undef(self.s.t.i32), self.s.m.i32(4));
-                let r = self.s.op(
-                    b,
-                    "rawBufferLoad.f32",
-                    Attr::ReadOnly,
-                    self.s.t.res_ret,
-                    139,
-                    &[h, a, u, mask, al],
-                );
-                let x = self.s.m.extract(b, r, 0);
-                let x = self.as_int(x);
-                raw.push((x, zero));
-            }
+            let raw: Vec<(V, V)> =
+                self.raw_dwords(h, addr, count, shift).into_iter().map(|x| (x, zero)).collect();
             let raw = self.end_guarded(at, &raw);
             let other = self.s.m.cmp(self.cur, pred::EQ, stride, zero);
             let at = self.begin_guarded(Some(other));
@@ -8636,25 +8799,7 @@ impl<'a> Lower<'a> {
             let h = self.handle(site, src, false, (11, 0))?;
             // The bytes the host's raw view begins early by (`view_shift`).
             let shift = self.view_shift(src)?;
-            for k in 0..count {
-                let off = self.s.m.i32(4 * k);
-                let a = self.s.m.bin(c, Bin::Add, addr, off);
-                let a = match shift {
-                    Some(shift) => self.shifted(a, shift),
-                    None => a,
-                };
-                let mask = self.s.m.i8(1);
-                let (u, al) = (self.s.m.undef(self.s.t.i32), self.s.m.i32(4));
-                let r = self.s.op(
-                    c,
-                    "rawBufferLoad.f32",
-                    Attr::ReadOnly,
-                    self.s.t.res_ret,
-                    139,
-                    &[h, a, u, mask, al],
-                );
-                let x = self.s.m.extract(c, r, 0);
-                let x = self.as_int(x);
+            for (k, x) in self.raw_dwords(h, addr, count, shift).into_iter().enumerate() {
                 self.write(inst, Reg::S(code + k as u8), x, None);
             }
             return Ok(());
@@ -9874,6 +10019,8 @@ impl<'a> Lower<'a> {
         let zero = self.s.m.i32(0);
         let (in_heap, slot, offset) = self.in_heap(entry);
         let at = self.s.m.select(c, in_heap, offset, zero);
+        // (The host keeps a table's constants below `CONSTANTS_REACH`.)
+        self.s.bounded.insert(at);
         let h = self.s.heap_handle(c, slot, false, per_lane, (11, 0));
         if let Source::Loaded { load, first } = src {
             self.constants.insert((c, *load, *first), (h, at));
@@ -10163,7 +10310,11 @@ impl<'a> Lower<'a> {
         }
         let (in_heap, _, offset) = self.in_heap(index);
         let shift = self.shift_at(index);
-        self.s.m.select(self.cur, in_heap, offset, shift)
+        let v = self.s.m.select(self.cur, in_heap, offset, shift);
+        // (An offset in the heap view lies below `CONSTANTS_REACH`: the host
+        // names only bytes within that view, `HostHeap::heap_view`.)
+        self.s.shifts.insert(v);
+        v
     }
 
     /// The dword of the host's table of view shifts at heap slot `index`
@@ -10190,7 +10341,47 @@ impl<'a> Lower<'a> {
             &[h, byte, iu, mask, align],
         );
         let f = self.s.m.extract(c, r, 0);
-        self.as_int(f)
+        let v = self.as_int(f);
+        // (The host's shifts are 0, 4, 8 or 12.)
+        self.s.shifts.insert(v);
+        v
+    }
+
+    /// The `count` dwords from byte `addr` of raw buffer `h` (through a view
+    /// that begins `shift` bytes early, [`Self::view_shift`]), in the
+    /// current block. With `LARP_SHADER_RAW_LOADS=1`, a load of up to four dwords at a time, as the console
+    /// code reads them in one, not one per dword, which the host compiler
+    /// does not merge again (each dword's offset is bounded on its own).
+    /// Without it, one load per dword, as before.
+    fn raw_dwords(&mut self, h: V, addr: V, count: u32, shift: Option<V>) -> Vec<V> {
+        let c = self.cur;
+        let mut out = Vec::new();
+        // One dword per load without `LARP_SHADER_RAW_LOADS=1`, as before.
+        let wide = if super::raw_loads() { 4 } else { 1 };
+        for first in (0..count).step_by(wide as usize) {
+            let n = (count - first).min(wide);
+            let off = self.s.m.i32(4 * first);
+            let a = self.s.m.bin(c, Bin::Add, addr, off);
+            let a = match shift {
+                Some(shift) => self.shifted(a, shift),
+                None => a,
+            };
+            let mask = self.s.m.i8(((1u32 << n) - 1) as u8);
+            let (u, al) = (self.s.m.undef(self.s.t.i32), self.s.m.i32(4));
+            let r = self.s.op(
+                c,
+                "rawBufferLoad.f32",
+                Attr::ReadOnly,
+                self.s.t.res_ret,
+                139,
+                &[h, a, u, mask, al],
+            );
+            for k in 0..n {
+                let x = self.s.m.extract(c, r, k);
+                out.push(self.as_int(x));
+            }
+        }
+        out
     }
 
     /// The byte offset `off` through a raw view that begins `shift` bytes
@@ -10200,6 +10391,19 @@ impl<'a> Lower<'a> {
     /// not wrap onto the bytes the host's view has before the console's.
     fn shifted(&mut self, off: V, shift: V) -> V {
         let c = self.cur;
+        // A constant offset below 2^16 on a host shift cannot wrap. Not in
+        // compute programs: there the sum's terms, kept apart, stay live
+        // longer, and the scalar registers spill (measured on RADV: +15%
+        // spills over 50 programs; pixel programs lose 2% of their code).
+        if super::raw_loads()
+            && let Some(k) = self.s.m.int_sum(off)
+            && k < 1 << 16
+            && self.s.threads.is_none()
+            && self.s.shifts.contains(&shift)
+        {
+            let k = self.s.m.i32(k);
+            return self.s.m.bin(c, Bin::Add, shift, k);
+        }
         let biased = self.s.m.bin(c, Bin::Add, off, shift);
         let wrapped = self.s.m.cmp(c, pred::IULT, biased, shift);
         self.s.m.select(c, wrapped, off, biased)
@@ -13372,6 +13576,11 @@ impl<'a> Lower<'a> {
                     self.float_of(v)?
                 });
             }
+            // `LARP_NAN_SCRUB=1`: a NaN stored into a float image does not
+            // live on in the passes that read it (see `scrub_nan`).
+            for v in &mut vals {
+                *v = self.scrub_nan(*v);
+            }
             let h = self.handle(site, src, false, props)?;
             let at = self.begin_guarded(guard);
             let mut args = vec![h];
@@ -14864,6 +15073,8 @@ impl<'a> Lower<'a> {
             (true, false) => ("storeVertexOutput", 171),
             (true, true) => ("storePrimitiveOutput", 172),
         };
+        // `LARP_NAN_SCRUB=1`: a colour a pixel program writes.
+        let colour = self.s.pixel && matches!(e.target, Target::Color(_));
         for (id, col, value, half) in stores {
             let mut x = self.i32_of(value)?;
             if let Some(high) = half {
@@ -14882,13 +15093,16 @@ impl<'a> Lower<'a> {
             let el = &mut elements(self, primitive)[id];
             el.usage |= 1 << col;
             let (suffix, x) = match el.comp {
-                9 if half.is_some() => (".f32", self.as_float(x)),
+                9 if half.is_some() => {
+                    let f = self.as_float(x);
+                    (".f32", if colour { self.scrub_nan(f) } else { f })
+                }
                 9 => {
                     let f = match self.floats.get(&value) {
                         Some(&f) => f,
                         None => self.as_float(x),
                     };
-                    (".f32", f)
+                    (".f32", if colour { self.scrub_nan(f) } else { f })
                 }
                 _ => (".i32", x),
             };
@@ -15771,6 +15985,78 @@ const RCP_CARRIERS: &[&str] = &[
     "v_min_f32",
     "v_max_f32",
 ];
+/// [`Lower::f16_bits_rne`]: `n * STEP + bits(s)` is `bits(s) - n * 2^23 + n * 2^10`.
+const F16_RNE_STEP: u32 = 1024u32.wrapping_sub(1 << 23);
+/// [`Lower::f16_bits_rne`]: `bits(C) - (n - 113) * 2^10 - n * (2^23 - 2^10)`.
+const F16_RNE_K: u32 = (13 << 23) + (113 << 10);
+
+/// [`Lower::f16_bits_rne`] on the CPU, op for op; `ftz` flushes the `fadd`'s denormals.
+#[cfg(test)]
+pub(crate) fn f16_bits_rne_model(x: u32, ftz: bool) -> u32 {
+    let flush = |v: u32| if ftz && v & 0x7F80_0000 == 0 { v & 0x8000_0000 } else { v };
+    let a = x & 0x7FFF_FFFF;
+    let ac = a.min(0x477F_F000);
+    let n = (ac >> 23).max(113);
+    let cb = (n << 23).wrapping_add(13 << 23);
+    let s = flush((f32::from_bits(flush(ac)) + f32::from_bits(cb)).to_bits());
+    let h = n.wrapping_mul(F16_RNE_STEP).wrapping_add(s);
+    let nan = ((a >> 13) | 0x200).wrapping_add(F16_RNE_K.wrapping_sub(0x38000));
+    let h = if a > 0x7F80_0000 { nan } else { h };
+    h.wrapping_add(((x >> 16) & 0x8000).wrapping_add(F16_RNE_K.wrapping_neg()))
+}
+
+#[cfg(test)]
+mod rne_tests {
+    use super::f16_bits_rne_model;
+
+    /// The bit path of `Lower::f16_bits` to nearest even, op for op.
+    fn bit_path(x: u32) -> u32 {
+        let sign = (x >> 16) & 0x8000;
+        let a = x & 0x7FFF_FFFF;
+        let rebased = a.wrapping_sub(0x3800_0000);
+        let lsb = (rebased >> 13) & 1;
+        let normal = rebased.wrapping_add(0xFFF).wrapping_add(lsb) >> 13;
+        let normal = if normal >= 0x7C00 { 0x7C00 } else { normal };
+        let normal = if a == 0x7F80_0000 { 0x7C00 } else { normal };
+        let e = a >> 23;
+        let s = 126u32.wrapping_sub(e).min(31);
+        let mant = if e == 0 { 0 } else { (a & 0x7F_FFFF) | 0x80_0000 };
+        let q = mant >> s;
+        let s1 = s.wrapping_sub(1) & 31;
+        let half = (mant >> s1) & 1;
+        let rest = u32::from(mant & ((1u32 << s1).wrapping_sub(1)) != 0);
+        let den = q.wrapping_add(half & (rest | (q & 1)));
+        let r = if a < 0x3880_0000 { den } else { normal };
+        let r = if a > 0x7F80_0000 { ((a >> 13) & 0x3FF) | 0x7E00 } else { r };
+        r | sign
+    }
+
+    #[test]
+    fn rounding_in_the_binade_of_c_gives_the_bit_paths_halves() {
+        // Every sign, exponent and top 7 mantissa bits, with the low 16 bits at each
+        // multiple of 0x1000 and its neighbours: every f16 tie and its two sides in the
+        // normal range (bit 12), all ties of the denormal range (bits 13 and up), the
+        // overflow edge 0x477FF000, infinity and NaN payloads. (All 2^32 inputs were checked
+        // the same way outside the test, with and without FTZ, and on an RTX 5070 Ti.)
+        let mut checked = 0u64;
+        for hi in 0u32..1 << 16 {
+            for m in 0u32..16 {
+                for d in [-1i32, 0, 1] {
+                    let x = (hi << 16).wrapping_add((m << 12).wrapping_add_signed(d) & 0xFFFF);
+                    let want = bit_path(x);
+                    for ftz in [false, true] {
+                        let got = f16_bits_rne_model(x, ftz);
+                        assert_eq!(got, want, "{x:#010x} (ftz {ftz}): {got:#06x}, want {want:#06x}");
+                    }
+                    checked += 1;
+                }
+            }
+        }
+        assert_eq!(checked, 3 << 20);
+    }
+}
+
+
 
 /// [`Lower::rcp_rounded`] on bits: `r` (near `1 / a`) moved to the rounded reciprocal.
 #[cfg(test)]

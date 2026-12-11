@@ -27,6 +27,8 @@ use crate::askwhy::{Ask, Who};
 use crate::hostmem::Pool;
 use crate::pipeline::{WindowsIdentity, set_windows_identity};
 
+pub(crate) mod sendprep;
+
 /// Resource states without the console's own bits (compression hints from
 /// bit 25 up), which the host rejects.
 pub(crate) fn pc_state(state: u32) -> u32 {
@@ -2763,6 +2765,19 @@ fn require_shader_caps(device: &ID3D12Device) {
                 shader_cap_names(barycentrics_unknown, mesh_shaders_unknown),
             );
         }
+        // Pack GTX10: with the mesh shader patch (a GTX 10 card), the run goes
+        // on as in 1.2.3: the few pipelines that need SV_Barycentrics are
+        // refused one by one and the rest of the world draws.
+        RequiredShaderCaps::Refused {
+            missing_barycentrics,
+            missing_mesh_shaders,
+        } if crate::meshemu::patch() => {
+            tracing::warn!(
+                "host device: no {} on this card; the mesh shader patch is loaded, so the run goes on (the \
+                 pipelines that need them are refused one by one)",
+                shader_cap_names(missing_barycentrics, missing_mesh_shaders),
+            );
+        }
         RequiredShaderCaps::Refused {
             missing_barycentrics,
             missing_mesh_shaders,
@@ -3268,6 +3283,8 @@ fn create() -> windows::core::Result<Host> {
             tracing::info!(min = o1.WaveLaneCountMin, max = o1.WaveLaneCountMax, "host device: wave lanes");
             larp_shader::emit::set_host_max_wave(o1.WaveLaneCountMax);
         }
+        // The runtime's background work, off only when asked (`crate::background`).
+        crate::background::at_device(&device);
         let messages = debug
             .then(|| device.cast::<ID3D12InfoQueue>().ok())
             .flatten();
@@ -3418,6 +3435,29 @@ fn the_card_line_names_the_card_its_driver_and_its_memory() {
 /// default adapter if `IDXGIFactory6` enumeration yields none.
 unsafe fn create_host_device() -> windows::core::Result<ID3D12Device> {
     let mut last_err: Option<windows::core::Error> = None;
+    // The card `LARP_ADAPTER` names, else the one with the most memory of its
+    // own: on a PC with two cards Windows' high-performance order can put the
+    // small one driving the monitor first (ported from AMRIATO).
+    if let Some((adapter, name, own)) = larp_shader::emit::host::hardware_adapter() {
+        let mut candidate: Option<ID3D12Device> = None;
+        let created = unsafe { D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, &mut candidate) }
+            .and_then(|()| candidate.ok_or_else(windows::core::Error::empty))
+            .and_then(|dev| enhanced_barriers(&dev).map(|()| dev));
+        match created {
+            Ok(dev) => {
+                tracing::info!(
+                    adapter = %name,
+                    own_memory_mb = own >> 20,
+                    "host device on the card with the most memory of its own (LARP_ADAPTER names another)"
+                );
+                return Ok(dev);
+            }
+            Err(e) => {
+                tracing::info!(adapter = %name, error = %e, "host device: LARP_ADAPTER card refused");
+                last_err = Some(e);
+            }
+        }
+    }
     if let Ok(factory) = unsafe { CreateDXGIFactory2::<IDXGIFactory6>(DXGI_CREATE_FACTORY_FLAGS(0)) } {
         let mut idx = 0u32;
         while let Ok(adapter) = unsafe {
@@ -3633,6 +3673,11 @@ pub(crate) struct HostList {
     /// addresses (from, to), for the order between the host queues
     /// ([`Touch`]).
     card_reads: Mutex<Vec<(usize, usize, usize)>>,
+    /// Whether this list recorded ray-tracing traversal reads (`rt::structure`
+    /// or `rt::heap_structures`) or acceleration-structure/positions writes
+    /// (`rt::record_jobs` or `rt::copied`), for cross-queue ordering in [`Touch`].
+    rt_read: std::sync::atomic::AtomicBool,
+    rt_write: std::sync::atomic::AtomicBool,
     /// What the title's list holds that this host list does not show, as
     /// [`Repeat`] bits; set when a submission takes it ([`HostList::mark`]).
     repeat: std::sync::atomic::AtomicU8,
@@ -4997,6 +5042,11 @@ struct Deferred {
     /// The objects of `kept`, by interface pointer: each is kept once
     /// however often the list's commands name it.
     kept_ids: FastSet<usize>,
+    /// Host pipelines (`ID3D12PipelineState`) bound on this list, for
+    /// [`HostList::keep_pipeline`]: kept apart from `kept_ids` so that an
+    /// earlier [`HostList::keep`] cannot hide a pipeline from
+    /// [`HostList::used_pipeline`] (larpcity/larp PR #2416).
+    bound_pipelines: FastSet<usize>,
     /// Host copies whose card buffer is the layer's that the list's commands
     /// read or write, each once, by pointer ([`HostList::hold_copy`]).
     copies_held: FastMap<usize, std::sync::Arc<crate::shadow::Shadow>>,
@@ -5077,6 +5127,7 @@ impl Deferred {
             upload_bytes,
             kept,
             kept_ids,
+            bound_pipelines,
             copies_held,
             held,
             refreshed,
@@ -5104,6 +5155,7 @@ impl Deferred {
         *upload_bytes = 0;
         kept.reuse();
         kept_ids.reuse();
+        bound_pipelines.reuse();
         copies_held.reuse();
         held.reuse();
         refreshed.reuse();
@@ -5752,6 +5804,10 @@ struct Touch {
     card: FastSet<usize>,
     /// The host copies the fills of [`fill_late`] read in the preludes.
     fills: FastSet<usize>,
+    /// Whether any list in this submission read or wrote host ray-tracing
+    /// acceleration structures / positions pools.
+    rt_read: bool,
+    rt_write: bool,
     /// The value of its host queue's fence signalled last before its
     /// lists: its marks (the signals behind its groups,
     /// [`Host::send_groups`]) and its fence are above it, and no other
@@ -5770,6 +5826,8 @@ impl Touch {
             to.entry(shadow).or_default().push((from, end));
         };
         for list in runs {
+            t.rt_read |= list.rt_read.load(Ordering::Relaxed);
+            t.rt_write |= list.rt_write.load(Ordering::Relaxed);
             for (&key, n) in list.named.lock().unwrap_or_else(|e| e.into_inner()).iter() {
                 t.textures.entry(key).or_insert(TexUse { write: false, bracket: false }).write |= n.write;
             }
@@ -5892,6 +5950,11 @@ fn meet(a: &Touch, b: &Touch) -> Shared {
         }
     }
     if !a.card.is_empty() && !b.card.is_empty() {
+        s.order = true;
+    }
+    // Order cross-queue ray-tracing structure/positions writes against any RT
+    // read or write on the other queue (non-RT compute still overlaps freely).
+    if (a.rt_write && (b.rt_read || b.rt_write)) || (b.rt_write && a.rt_read) {
         s.order = true;
     }
     s.held = a.held.iter().any(|k| b.names(*k)) || b.held.iter().any(|k| a.names(*k));
@@ -7914,7 +7977,7 @@ impl Host {
         static MESH: OnceLock<bool> = OnceLock::new();
         *MESH.get_or_init(|| {
             let mesh = mesh_shaders_supported(&self.device).unwrap_or(false);
-            tracing::info!(supported = mesh, "host device: mesh shaders");
+            tracing::info!(supported = mesh, emulated = crate::meshemu::patch(), "host device: mesh shaders");
             mesh
         })
     }
@@ -8100,6 +8163,8 @@ impl Host {
                 indirect_args: Mutex::default(),
                 card_constants: Mutex::default(),
                 card_reads: Mutex::default(),
+                rt_read: std::sync::atomic::AtomicBool::new(false),
+                rt_write: std::sync::atomic::AtomicBool::new(false),
                 repeat: std::sync::atomic::AtomicU8::new(0),
                 hudless: std::sync::atomic::AtomicU64::new(0),
                 card_fills: Mutex::default(),
@@ -10839,14 +10904,45 @@ impl Host {
             crate::list::recycle(lists, &order);
             return;
         }
+        // The sweep before the submission lock, as `Host::submit` does it.
+        self.sweep_before_lock();
+        let mut submitted = self.submitted.lock().unwrap_or_else(|e| e.into_inner());
+        self.execute_late_locked(&mut submitted, lists, order, queue, after);
+    }
+
+    /// What [`Host::submit`] does before it takes the submission lock: the
+    /// sweep (late), in the profiler's zones. For the late submissions that
+    /// take the lock themselves ([`Host::execute_late`], [`sendprep::execute`]).
+    pub(super) fn sweep_before_lock(&self) {
+        let _zones = crate::submitzones::submission();
+        crate::submitzones::to(crate::submitzones::Place::Sweep);
+        self.sweep(true);
+        crate::submitzones::to(crate::submitzones::Place::Lock);
+    }
+
+    /// [`Host::execute_late`] with `self.submitted` already held by the caller
+    /// (used by [`sendprep::execute`] so a split submission's groups are planned
+    /// and sent atomically without interleaving from other submission paths).
+    pub(super) fn execute_late_locked(
+        &self,
+        submitted: &mut [u64; 2],
+        lists: Vec<crate::list::Detached>,
+        order: Vec<usize>,
+        queue: usize,
+        after: [u64; 2],
+    ) {
+        if order.is_empty() {
+            crate::list::recycle(lists, &order);
+            return;
+        }
         // The profiler's zones of what is done here around the submission.
         let _zones = crate::submitzones::enter(crate::submitzones::Place::Join);
         late_threads();
         let sent = {
             let runs: Vec<&HostList> = order.iter().map(|&i| lists[i].host()).collect();
-            self.submit(&runs, true, false, queue, after)
+            self.submit_locked(submitted, &runs, true, false, queue, after)
         };
-        let Some((submitted, sent)) = sent else {
+        let Some(sent) = sent else {
             // (Not reached: a submission sent ahead always comes back.)
             crate::list::recycle(lists, &order);
             return;
@@ -10904,7 +11000,6 @@ impl Host {
         // (The lists of landed flights are reset by the lander, which each
         // landing wakes: not here, on the thread the frame waits for, nor
         // on the relay, whose landings every settle waits for.)
-        drop(submitted);
     }
 
     /// Runs `list`, a closed list of frame generation's
@@ -11039,16 +11134,29 @@ impl Host {
         queue: usize,
         after: [u64; 2],
     ) -> Option<(std::sync::MutexGuard<'a, [u64; 2]>, Sent)> {
+        let _zones = crate::submitzones::submission();
+        crate::submitzones::to(crate::submitzones::Place::Sweep);
+        self.sweep(late);
+        crate::submitzones::to(crate::submitzones::Place::Lock);
+        let mut submitted = self.submitted.lock().unwrap_or_else(|e| e.into_inner());
+        let sent = self.submit_locked(&mut submitted, runs, late, own, queue, after)?;
+        Some((submitted, sent))
+    }
+
+    fn submit_locked(
+        &self,
+        mut submitted: &mut [u64; 2],
+        runs: &[&HostList],
+        late: bool,
+        own: bool,
+        queue: usize,
+        after: [u64; 2],
+    ) -> Option<Sent> {
         let queue = if late { queue } else { crate::queues::GRAPHICS };
         // Diagnostics, with the fed heap's check: the lists' host queue,
         // for its lines (`crate::heapfeed::Reads::check`).
         #[cfg(feature = "diagnostics")]
         let _fed = crate::heapfeed::Submitting::to(queue);
-        // The profiler's zones of the stages from here to the return.
-        let _zones = crate::submitzones::submission();
-        crate::submitzones::to(crate::submitzones::Place::Sweep);
-        self.sweep(late);
-        crate::submitzones::to(crate::submitzones::Place::Lock);
         let active = enter_submit_guard();
         #[cfg(feature = "diagnostics")]
         let called = std::time::Instant::now();
@@ -11058,7 +11166,6 @@ impl Host {
         let _phase = crate::vmcalls::enter(crate::vmcalls::Phase::Begin);
         // One submission at a time from preparation to copy-back: snapshots
         // and the ranges shaders write are per host copy, not per submission.
-        let mut submitted = self.submitted.lock().unwrap_or_else(|e| e.into_inner());
         #[cfg(feature = "diagnostics")]
         let locked = std::time::Instant::now();
         crate::submitzones::to(crate::submitzones::Place::Plan);
@@ -11537,7 +11644,7 @@ impl Host {
                 sent_at: crate::cardzones::sent_at(),
             };
             working(was_working);
-            return Some((submitted, sent));
+            return Some(sent);
         }
         // Diagnostics: each list on its own, timed (`LARP_GPU_TIMING`).
         #[cfg(feature = "diagnostics")]
@@ -11728,11 +11835,8 @@ impl Host {
         if crate::host::late() {
             crate::shadow::relay_fetched(*QUEUE_ORDER.lock().unwrap_or_else(|e| e.into_inner()));
         }
-        // What waited for this submission goes once the submission lock is
-        // let go (the drops need no lock of ours, and no other submission
-        // need wait for them), and still before the caller hears that the
+        // What waited for this submission goes before the caller hears that the
         // submission is done.
-        drop(submitted);
         bury(this_submission);
         working(was_working);
         None
@@ -12103,6 +12207,50 @@ impl HostList {
         }
         // SAFETY: our list.
         if let Err(e) = unsafe { self.list.Close() } {
+            // Pack GTX10: what the list held, to name the invalid command
+            // (with LARP_D3D12_DRED=1 every command, or every title program,
+            // is noted).
+            {
+                let notes = self.notes.lock().unwrap_or_else(|e| e.into_inner());
+                let pipelines = self.pipelines.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                // SAFETY: a plain query of our list.
+                let kind = unsafe { self.list.GetType() }.0;
+                tracing::error!(commands = notes.len(), kind, "list that did not close: pipelines {pipelines:?}");
+                // Pack GTX10: whose DispatchMesh (slot 79) the list calls: D3D12Core.dll
+                // rather than meshemu's d3d12.dll is a list meshemu did not hook.
+                {
+                    use windows_sys::Win32::System::LibraryLoader::{
+                        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleFileNameW,
+                        GetModuleHandleExW,
+                    };
+                    let name = |p: *const std::ffi::c_void| -> String {
+                        let mut m = std::ptr::null_mut();
+                        // SAFETY: a lookup of the module holding the address.
+                        if unsafe { GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, p.cast(), &mut m) } == 0 {
+                            return format!("{p:?}");
+                        }
+                        let mut buf = [0u16; 260];
+                        // SAFETY: a buffer of its size.
+                        let n = unsafe { GetModuleFileNameW(m, buf.as_mut_ptr(), 260) } as usize;
+                        format!("{}+{:#x}", String::from_utf16_lossy(&buf[..n]), p as usize - m as usize)
+                    };
+                    let slots = |raw: *mut std::ffi::c_void| -> String {
+                        // SAFETY: a live COM object: its first word is its vtable.
+                        let vt = unsafe { *(raw as *const *const *const std::ffi::c_void) };
+                        // SAFETY: a command list vtable has these slots.
+                        let (s79, s80, s12) = unsafe { (*vt.add(79), *vt.add(80), *vt.add(12)) };
+                        format!("obj {raw:?} vtable {vt:?} DispatchMesh {} Barrier {} DrawInstanced {}", name(s79), name(s80), name(s12))
+                    };
+                    tracing::error!("list that did not close, as held: {}", slots(self.list.as_raw()));
+                    if let Ok(l6) = self.list.cast::<ID3D12GraphicsCommandList6>() {
+                        tracing::error!("list that did not close, as List6: {}", slots(l6.as_raw()));
+                    }
+                }
+                let from = notes.len().saturating_sub(600);
+                for (n, note) in notes.iter().enumerate().skip(from) {
+                    tracing::error!("list that did not close, command {n}: {}", note.0.chars().take(4000).collect::<String>());
+                }
+            }
             fail(format_args!(
                 "a host command list did not close ({e}): a command recorded into it was invalid"
             ));
@@ -12200,6 +12348,8 @@ impl HostList {
         self.pass_state.store(false, Ordering::Relaxed);
         self.pipelines.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.card_reads.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.rt_read.store(false, Ordering::Relaxed);
+        self.rt_write.store(false, Ordering::Relaxed);
         self.repeat.store(0, Ordering::Relaxed);
         self.hudless.store(0, Ordering::Relaxed);
         if let Some(c) = self.card_constants.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
@@ -12216,6 +12366,20 @@ impl HostList {
             // scratch memory any more, and the next list to ask takes it.
             give_chunks(std::mem::take(&mut scratch.chunks));
         }
+    }
+
+    /// Notes that this list recorded a ray-tracing traversal read so cross-queue
+    /// submissions carrying RT structure/positions writes are ordered against it.
+    pub(crate) fn note_rt_read(&self) {
+        self.rt_read.store(true, Ordering::Relaxed);
+        self.dirty.store(true, Ordering::Relaxed);
+    }
+
+    /// Notes that this list recorded a ray-tracing structure/positions write so
+    /// cross-queue submissions carrying RT reads or writes are ordered against it.
+    pub(crate) fn note_rt_write(&self) {
+        self.rt_write.store(true, Ordering::Relaxed);
+        self.dirty.store(true, Ordering::Relaxed);
     }
 
     /// A command of the title's about to be recorded uses title texture
@@ -12574,7 +12738,15 @@ impl HostList {
     #[cfg(feature = "diagnostics")]
     fn note(&self, what: impl FnOnce() -> String, range: Option<(u64, u64)>) {
         if !dred_on() {
-            crate::capture::op(std::ptr::from_ref(self) as usize, what);
+            // Pack GTX10 (diagnostics): LARP_GTX10_NOTES=1 keeps the texts
+            // without markers, for the dump of a list that does not close.
+            if std::env::var_os("LARP_GTX10_NOTES").is_some() {
+                let what = what();
+                crate::capture::op(std::ptr::from_ref(self) as usize, || what.clone());
+                self.notes.lock().unwrap_or_else(|e| e.into_inner()).push((what, range));
+            } else {
+                crate::capture::op(std::ptr::from_ref(self) as usize, what);
+            }
             return;
         }
         {
@@ -13455,6 +13627,28 @@ impl HostList {
         {
             deferred.kept.push(object);
         }
+    }
+
+    /// Keeps `pso` and `root` alive until the list is reset, under one lock
+    /// of `deferred`, and says whether `pso` is bound on this list for the
+    /// first time since its reset (then the caller names it with
+    /// [`HostList::used_pipeline`]). From larpcity/larp PR #2416, for
+    /// `crate::draw`'s bind with `crate::livetune::one_lock_bind`.
+    pub(crate) fn keep_pipeline(&self, pso: &impl Interface, root: &impl Interface) -> bool {
+        let pso_id = pso.as_raw() as usize;
+        let root_id = root.as_raw() as usize;
+        let mut deferred = self.deferred();
+        if deferred.kept_ids.insert(pso_id)
+            && let Ok(object) = pso.cast::<windows::core::IUnknown>()
+        {
+            deferred.kept.push(object);
+        }
+        if deferred.kept_ids.insert(root_id)
+            && let Ok(object) = root.cast::<windows::core::IUnknown>()
+        {
+            deferred.kept.push(object);
+        }
+        deferred.bound_pipelines.insert(pso_id)
     }
 
     #[cfg(test)]
@@ -14969,6 +15163,7 @@ impl Meter {
         crate::copystat::presented();
         self.frames += 1;
         self.line_frames += 1;
+        crate::list::thin_frame(now);
         self.plots.frame();
         crate::overlay::perf::frame();
         crate::cardzones::frame();
@@ -15152,6 +15347,7 @@ impl Meter {
             // Counts taken only here span the frames since the last logged
             // line, not the last second's `frames`.
             let line_frames = std::mem::take(&mut self.line_frames) as f64;
+            crate::submitahead::line(line_frames);
             self.intervals_line();
             #[cfg(feature = "diagnostics")]
             crate::descriptor::makings_line();
@@ -15280,6 +15476,7 @@ impl Meter {
             crate::cardzones::report();
             crate::shadow::memory_line();
             crate::descriptor::fill_line();
+            crate::draw::shadow_line(line_frames);
             if let Some(report) = ON_EVERY_REPORT.get() {
                 report();
             }
@@ -18713,7 +18910,74 @@ pub fn set_borderless(on: bool) -> bool {
     }
 }
 
+/// The borderless window over its monitor again ([`refit_borderless`]).
+const WM_APP_REFIT: u32 = 0x8000 + 0x4E;
+
+/// A borderless window the title resized (its settings fit the window to
+/// the work area at the picture's aspect: 1813x1020 beside the taskbar on a
+/// 1920x1080 screen at 125 %) covers its monitor again, as it did. At most
+/// a few times a run, so that a title that insists is not fought forever.
+fn refit_borderless(hwnd: HWND) {
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
+    let topmost = match WINDOWED.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        Some(w) if w.hwnd == hwnd.0 as usize => w.topmost,
+        _ => return,
+    };
+    // SAFETY: our caller's window, on its own thread; plain calls on it.
+    unsafe {
+        // Minimized (or hidden) is no resize of the title's: it covers its
+        // monitor again once shown.
+        if IsIconic(hwnd).as_bool() || !IsWindowVisible(hwnd).as_bool() {
+            return;
+        }
+        let mut monitor = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let mut now = RECT::default();
+        if !GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut monitor).as_bool()
+            || GetWindowRect(hwnd, &mut now).is_err()
+        {
+            return;
+        }
+        let m = monitor.rcMonitor;
+        // As [`switch_borderless`] made it: a pixel short where it keeps
+        // composed flip (topmost then).
+        let h = if topmost { (m.bottom - m.top).saturating_sub(1) } else { m.bottom - m.top };
+        if now.left == m.left && now.top == m.top && now.right - now.left == m.right - m.left && now.bottom - now.top == h {
+            return;
+        }
+        static REFITS: AtomicU32 = AtomicU32::new(0);
+        if REFITS.fetch_add(1, Ordering::Relaxed) >= 8 {
+            return;
+        }
+        let z_after = if topmost { HWND_TOPMOST } else { HWND_TOP };
+        let _ = SetWindowPos(hwnd, Some(z_after), m.left, m.top, m.right - m.left, h, SWP_NOOWNERZORDER | SWP_NOACTIVATE);
+        tracing::info!(
+            was_width = now.right - now.left,
+            was_height = now.bottom - now.top,
+            width = m.right - m.left,
+            height = h,
+            "display mode: the title resized the borderless window; it covers its monitor again"
+        );
+    }
+}
+
 pub fn alt_enter(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize, lparam: isize) -> bool {
+    if message == WM_APP_REFIT {
+        refit_borderless(HWND(hwnd));
+        return true;
+    }
+    // Resized while borderless (not by Alt+Enter, which takes the window
+    // out of [`WINDOWED`] first): checked once the move is done, on the
+    // window's thread, after this message.
+    if message == WM_WINDOWPOSCHANGED
+        && hwnd as usize == SHOWN_IN.load(Ordering::Acquire)
+        && WINDOWED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|w| w.hwnd == hwnd as usize)
+    {
+        // SAFETY: a plain post to this window.
+        unsafe {
+            let _ = PostMessageW(Some(HWND(hwnd)), WM_APP_REFIT, WPARAM(0), LPARAM(0));
+        }
+        return false;
+    }
     if message == WM_APP_BORDERLESS {
         if WINDOWED.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
             switch_borderless(HWND(hwnd));
@@ -19229,6 +19493,28 @@ mod lazy_touch_and_submit_tests {
         );
     }
 
+    #[test]
+    fn meet_orders_cross_queue_rt_writes_without_serializing_non_rt_work() {
+        let none = Touch::default();
+        let read = Touch { rt_read: true, ..Touch::default() };
+        let write = Touch { rt_write: true, ..Touch::default() };
+        let both = Touch { rt_read: true, rt_write: true, ..Touch::default() };
+
+        // RT write meets RT read or RT write in either direction.
+        assert!(meet(&write, &read).order);
+        assert!(meet(&read, &write).order);
+        assert!(meet(&write, &write).order);
+        assert!(meet(&both, &read).order);
+        assert!(meet(&read, &both).order);
+
+        // Concurrent RT reads and non-RT compute still overlap freely.
+        assert!(!meet(&read, &read).order);
+        assert!(!meet(&write, &none).order);
+        assert!(!meet(&none, &write).order);
+        assert!(!meet(&read, &none).order);
+        assert!(!meet(&none, &none).order);
+    }
+
     fn linear_push_declared(out: &mut Vec<(usize, Vec<(usize, usize)>)>, key: usize, range: (usize, usize)) {
         match out.iter_mut().find(|(k, _)| *k == key) {
             Some((_, ranges)) => {
@@ -19701,6 +19987,8 @@ pub(crate) mod pix_test_support {
             indirect_args: Mutex::default(),
             card_constants: Mutex::default(),
             card_reads: Mutex::default(),
+            rt_read: std::sync::atomic::AtomicBool::new(false),
+            rt_write: std::sync::atomic::AtomicBool::new(false),
             repeat: std::sync::atomic::AtomicU8::new(0),
             hudless: std::sync::atomic::AtomicU64::new(0),
             card_fills: Mutex::default(),

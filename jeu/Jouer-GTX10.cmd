@@ -1,8 +1,8 @@
 @echo off
 setlocal
-title larp 1.2.3 - pack GTX10 (cartes GTX 10 / Pascal)
+title larp - pack GTX10 (cartes GTX 10 / Pascal)
 rem Lanceur du pack GTX10. A placer dans le dossier Larp (a cote de bin\).
-rem Premier lancement : demande le dossier du jeu, le clavier (AZERTY / QWERTY) et la langue (FR / EN),
+rem Premier lancement : demande le dossier du jeu, le clavier (AZERTY / QWERTY), clavier-souris ou manette et la langue (FR / EN),
 rem puis les garde dans config-gtx10.cmd (a modifier a la main ou a supprimer pour reposer les questions).
 rem "precompile" en argument : compile seulement les pipelines deja vus puis quitte.
 rem "dred" en argument : diagnostic de plantage GPU (log plus detaille, ~25 %% d'img/s en moins).
@@ -14,7 +14,7 @@ rem Threads de compilation pendant l'attente au menu (premier lancement) ; en je
 if not defined GTX10_THREADS_MENU set "GTX10_THREADS_MENU=6"
 set "LARP_GAME_EXE=%GTX10_JEU%\game_scarlett_master.exe"
 if not exist "%LARP_GAME_EXE%" ( echo Jeu introuvable / game not found : "%LARP_GAME_EXE%" & echo Supprime config-gtx10.cmd et relance / delete config-gtx10.cmd and start again. & pause & exit /b 1 )
-rem larp 1.2.3 ne connait qu'une version de l'exe du jeu : un autre lanceur (taille de rendu...) a pu le modifier.
+rem larp ne connait qu'une version de l'exe du jeu : un autre lanceur (taille de rendu...) a pu le modifier.
 set "GTX10_EXE_OK="
 for /f %%h in ('powershell.exe -NoProfile -Command "(Get-FileHash -LiteralPath $env:LARP_GAME_EXE -Algorithm SHA256).Hash"') do if /i "%%h"=="E95020B2FA4A721DB3DF59FDECF75621730AC559D8835252F6C3B658D5A08993" set "GTX10_EXE_OK=1"
 if not defined GTX10_EXE_OK goto :mauvaisexe
@@ -31,10 +31,17 @@ rem Carte : une partie de son nom (GTX 10 par defaut ; "1080", "1070"... si deux
 set "LARP_ADAPTER=%GTX10_CARTE%"
 rem Langue de larp (menu F10, panneau, messages) : fr ou en.
 set "LARP_LANGUAGE=%GTX10_LANGUE%"
+rem Commandes : GTX10_MANETTE=1 dans config-gtx10.cmd = manette, ses boutons affiches a l'ecran (Xbox, ou
+rem PlayStation avec SDL3.dll) ; sinon clavier-souris et touches du clavier affichees. Le clavier marche dans les deux cas.
+if "%GTX10_MANETTE%"=="1" (
+  set "LARP_CONTROLS=pad"
+  set "LARP_PROMPTS=auto"
+) else (
+  set "LARP_CONTROLS=mnk"
+  set "LARP_PROMPTS=keys"
+)
 rem Clavier : controls-azerty.ini (ZQSD) ou controls-qwerty.ini (WASD).
-set "LARP_CONTROLS=mnk"
 set "LARP_CONTROLS_INI=%LARP_ROOT%\controls-%GTX10_CLAVIER%.ini"
-set "LARP_PROMPTS=keys"
 set "LARP_MOUSE_CAMERA=direct"
 set "LARP_KEYBOARD_DRIVING=1"
 set "LARP_VEHICLE_AUTO_CENTER=0"
@@ -48,20 +55,26 @@ rem Upscaler FSR 3.1 d'AMD (bin\fsr) a la place du FSR4 du jeu (image noire). Ec
 set "LARP_FSR_PATH=%LARP_ROOT%\bin\fsr"
 set "LARP_UPSCALER=fsr"
 set "LARP_SHARPENING=0.5"
-rem Runtime D3D12 de Windows, pas l'Agility SDK 1.620 du zip larp (bin\D3D12) : avec lui, sur une GTX 10,
-rem le jeu plante a l'entree en jeu ("a host command list did not close").
-set "LARP_AGILITY=0"
+rem Nettete de FSR (off, 0.1 a 1 ; 0.5 ici) : GTX10_NETTETE=0.2 dans config-gtx10.cmd pour une image plus douce.
+if defined GTX10_NETTETE set "LARP_SHARPENING=%GTX10_NETTETE%"
+rem Runtime D3D12 : l'Agility SDK 1.620 du zip larp (bin\D3D12), indispensable sous Windows 10 (son runtime n'a pas les
+rem barrieres "enhanced"). Le plantage "a host command list did not close" qu'il donnait venait de meshemu (listes non
+rem accrochees : DispatchMesh partait au pilote), corrige dans le d3d12.dll du pack v1.1. LARP_AGILITY=0 reprend le
+rem runtime de Windows (Windows 11 seulement).
+set "LARP_AGILITY="
 rem Sans ray tracing materiel : chaque rayon rate (pas de taches arc-en-ciel).
 set "LARP_RT_MISS=1"
 rem 3 programmes d'eclairage indirect qui parcourent des structures RT que rien ne construit (grain blanc en interieur).
 set "LARP_SKIP_PIPELINES=f22a76fcb967ee59,b58eb3ca6ee46427,f607780aa8e502d0"
+rem Programmes de plus a sauter, pour un essai : GTX10_SAUTER_PLUS=hash,hash dans config-gtx10.cmd (ajoutes a la liste).
+if defined GTX10_SAUTER_PLUS set "LARP_SKIP_PIPELINES=%LARP_SKIP_PIPELINES%,%GTX10_SAUTER_PLUS%"
 set "LARP_CACHE_DIR=%LARP_ROOT%\cache"
 set "LARP_DATA_DIR=%LARP_ROOT%\data"
 set "LARP_SHADER_REPLACE=%LARP_ROOT%\bin\shader-replace"
 rem Panneau de performance (F9 le masque / le remet).
 set "LARP_PERF_OVERLAY=1"
-set "LARP_PERF_OVERLAY_CORNER=tr"
-set "LARP_PANEL_CORNER=top-right"
+rem Coin du panneau : pas impose ici, pour qu'on le choisisse dans F10 > HUD et stats > Coin du panneau
+rem (en haut a gauche par defaut ; en haut a droite, il cachait l'argent du jeu).
 set "LARP_PERF_OVERLAY_COMPACT=1"
 rem En jeu, 2 threads de compilation : au-dela, le pilote des GTX 10 a plante (nvwgf2umx.dll).
 rem Pendant l'attente au menu (premier lancement), GTX10_THREADS_MENU (6 ; 2 si ce premier lancement plante).
@@ -69,6 +82,12 @@ set "LARP_PRELOAD_THREADS=2"
 set "LARP_PRELOAD_THREADS_MENU=%GTX10_THREADS_MENU%"
 rem Un pipeline mesh neuf ne fige plus l'image : l'objet apparait quelques images plus tard.
 set "LARP_ASYNC_MESH=20"
+rem Ombres lointaines du soleil (2 cascades sur 4) sans les objets mesh : +3 %% d'img/s, ombres plus courtes au loin.
+rem Coupe par defaut ; GTX10_OMBRES=far dans config-gtx10.cmd pour l'activer.
+set "LARP_SKIP_SHADOW_MESH=%GTX10_OMBRES%"
+rem Ombres lointaines redessinees une image sur N seulement (2 ou 3), celles de l'image d'avant gardees entre deux.
+rem Coupe par defaut ; GTX10_OMBRES_RYTHME=2 dans config-gtx10.cmd ("3,keep=1" : a partir de la 2e cascade).
+set "LARP_SHADOW_FAR_EVERY=%GTX10_OMBRES_RYTHME%"
 if /i "%~1"=="precompile" set "LARP_PRELOAD=1"
 if /i "%~1"=="dred" set "LARP_D3D12_DRED=1"
 rem Lumiere indirecte de substitution (sans RT materiel, les interieurs seraient noirs). Reglages en direct dans
@@ -86,7 +105,7 @@ if not exist "%LARP_ROOT%\logs" mkdir "%LARP_ROOT%\logs"
 rem Paires mesh vues aux parties precedentes converties en voie rapide "corner" (quelques secondes).
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%LARP_ROOT%\bin\meshemu-corner-maj.ps1"
 pushd "%LARP_ROOT%"
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$log = Join-Path $env:LARP_ROOT ('logs\larp-{0:yyyyMMdd-HHmmss}.log' -f (Get-Date)); Write-Host ('Log : ' + $log); & (Join-Path $env:LARP_ROOT 'bin\larp.exe') run $env:LARP_GAME_EXE --console series-s --execute 2>&1 | ForEach-Object { [string]$_ } | Tee-Object -FilePath $log; exit $LASTEXITCODE"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$log = Join-Path $env:LARP_ROOT ('logs\larp-{0:yyyyMMdd-HHmmss}.log' -f (Get-Date)); Write-Host ('Log : ' + $log); & (Join-Path $env:LARP_ROOT 'bin\larp.exe') run $env:LARP_GAME_EXE --console series-s --execute 2>&1 | ForEach-Object -Begin { $w = New-Object IO.StreamWriter($log, $false, (New-Object Text.UTF8Encoding($false))); $w.AutoFlush = $true } -Process { $s = [string]$_; $w.WriteLine($s); $s } -End { $w.Close() }; exit $LASTEXITCODE"
 set "RC=%ERRORLEVEL%"
 popd
 if not "%RC%"=="0" pause
@@ -95,12 +114,12 @@ exit /b %RC%
 :mauvaisexe
 echo.
 if /i "%GTX10_LANGUE%"=="en" (
-  echo This game_scarlett_master.exe is not the version larp 1.2.3 knows: another tool, AMRIATO for instance, modified it.
+  echo This game_scarlett_master.exe is not the version larp knows: another tool, AMRIATO for instance, modified it.
   echo If a game_scarlett_master.exe.stock sits next to it, that one is the original.
   echo Use a game folder whose exe is the original, then delete config-gtx10.cmd and start again.
   echo Folder given: "%GTX10_JEU%"
 ) else (
-  echo Ce game_scarlett_master.exe n'est pas la version que larp 1.2.3 connait : un autre outil, AMRIATO par exemple, l'a modifie.
+  echo Ce game_scarlett_master.exe n'est pas la version que larp connait : un autre outil, AMRIATO par exemple, l'a modifie.
   echo S'il y a un game_scarlett_master.exe.stock a cote, c'est lui l'original.
   echo Utilise un dossier du jeu avec l'exe d'origine, puis supprime config-gtx10.cmd et relance.
   echo Dossier donne : "%GTX10_JEU%"
@@ -121,6 +140,8 @@ if "%LANGUE%"=="en" (
   set "Q_PAS=game_scarlett_master.exe not found in"
   set "Q_CLAVIER=Keyboard: [A]ZERTY, [Q]WERTY - QWERTY in 15 s"
   set "Q_DEF=Q"
+  set "Q_MANETTE=Controls: [K]eyboard and mouse, [G]amepad - keyboard in 15 s"
+  set "Q_TOUCHES=KG"
   set "Q_FAIT=Setup saved in config-gtx10.cmd - delete it to answer again."
 ) else (
   set "Q_JEU=Dossier du jeu, celui qui contient game_scarlett_master.exe - tu peux le glisser ici : "
@@ -128,6 +149,8 @@ if "%LANGUE%"=="en" (
   set "Q_PAS=game_scarlett_master.exe introuvable dans"
   set "Q_CLAVIER=Clavier : [A]ZERTY, [Q]WERTY - AZERTY dans 15 s"
   set "Q_DEF=A"
+  set "Q_MANETTE=Commandes : [C]lavier-souris, [M]anette - clavier dans 15 s"
+  set "Q_TOUCHES=CM"
   set "Q_FAIT=Configuration gardee dans config-gtx10.cmd - le supprimer pour reposer les questions."
 )
 echo.
@@ -140,14 +163,23 @@ if not exist "%JEU%\game_scarlett_master.exe" ( echo %Q_PAS% "%JEU%" & pause & e
 echo.
 choice /c AQ /t 15 /d %Q_DEF% /m "%Q_CLAVIER%"
 if errorlevel 2 ( set "CLAVIER=qwerty" ) else ( set "CLAVIER=azerty" )
+echo.
+choice /c %Q_TOUCHES% /t 15 /d %Q_TOUCHES:~0,1% /m "%Q_MANETTE%"
+if errorlevel 2 ( set "MANETTE=1" ) else ( set "MANETTE=0" )
 > "%LARP_ROOT%\config-gtx10.cmd" (
   echo rem Configuration du pack GTX10 ^(supprimer ce fichier pour reposer les questions^).
   echo set "GTX10_JEU=%JEU%"
   echo set "GTX10_CLAVIER=%CLAVIER%"
+  echo rem Manette : 1 = boutons de la manette a l'ecran, 0 = touches du clavier / gamepad: 1 = pad buttons on screen, 0 = keyboard keys
+  echo set "GTX10_MANETTE=%MANETTE%"
   echo set "GTX10_LANGUE=%LANGUE%"
   echo set "GTX10_CARTE=GTX 10"
   echo rem Threads de compilation au premier lancement : 2 si celui-ci plante / 2 if the first start crashes.
   echo set "GTX10_THREADS_MENU=6"
+  echo rem Ombres lointaines du soleil sans les objets mesh, +3 %% d'img/s / far sun shadows without mesh objects, +3 %% fps: far
+  echo set "GTX10_OMBRES="
+  echo rem Ombres lointaines redessinees une image sur N, celles d'avant gardees entre deux / far shadows redrawn one frame in N, the last ones kept between: 2 or 3
+  echo set "GTX10_OMBRES_RYTHME="
 )
 echo %Q_FAIT%
 exit /b 0

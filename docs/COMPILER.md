@@ -35,7 +35,7 @@ Mets tes propres motifs (pseudo, nom, ville…) dans `outils\motifs-perso.txt` (
 ## Mettre à jour larp
 
 1. Télécharger les sources de la nouvelle version amont dans un dossier propre.
-2. Une branche à partir du commit « larp 1.2.3 d'origine », y remplacer `larp/` par la nouvelle version, committer.
+2. Une branche à partir du commit « larp … d'origine » (le plus récent), y remplacer `larp/` par la nouvelle version, committer.
 3. Rejouer le commit « Pack GTX10 » par-dessus (`git cherry-pick`), résoudre les conflits.
 4. Un dossier cible cargo par version (`-Cible`) : cargo prendrait pour à jour des objets d'une autre version.
 5. Comparer les img/s sur la même sauvegarde avant de garder.

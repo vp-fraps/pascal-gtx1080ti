@@ -87,6 +87,15 @@ pub enum Target {
     /// `width_at`, the height at `height_at`. Its choices' values are
     /// [`size`]'s.
     OutputSize { width_at: usize, height_at: usize },
+    /// People in the street, a multiplier of the title's density
+    /// (`larp_hle::population`, taken from VODKA 0.5.0): 0 to 1.5.
+    CrowdDensity,
+    /// Cars on the roads and parked, the same way: 0 to 1.5.
+    TrafficDensity,
+    /// The sun's far shadow cascades (`larp_gpu::farshadows`): 0 drawn every
+    /// frame, 1 one frame in three with their constants frozen in between,
+    /// 2 without mesh draws; left at default, the environment's variables.
+    FarShadows,
 }
 
 impl Target {
@@ -115,6 +124,8 @@ impl Target {
             Target::Vignette | Target::FilmGrain | Target::LensFlares => Some("on"),
             Target::Fov(_) => Some("the title's own"),
             Target::WeatherFix => Some("off"),
+            Target::CrowdDensity | Target::TrafficDensity => Some("100%"),
+            Target::FarShadows => Some("the launcher's variables"),
         }
     }
 
@@ -143,6 +154,9 @@ impl Target {
             | Target::FilmGrain
             | Target::LensFlares
             | Target::Fov(_)
+            | Target::CrowdDensity
+            | Target::TrafficDensity
+            | Target::FarShadows
             | Target::Language => false,
         }
     }
@@ -274,6 +288,20 @@ const FOV: &[Choice] = &[
 const fn fov(key: &'static str, label: &'static str, about: &'static str, view: FovView) -> Setting {
     Setting { key, page: Page::Picture, label, about, target: Target::Fov(view), choices: FOV, when: When::Now, env: None }
 }
+/// [`Target::CrowdDensity`] and [`Target::TrafficDensity`] (VODKA 0.5.0's).
+const DENSITY: &[Choice] = &[
+    c("0%", 0.0),
+    c("10%", 0.10),
+    c("25%", 0.25),
+    c("40%", 0.40),
+    c("50%", 0.50),
+    c("65%", 0.65),
+    c("75%", 0.75),
+    c("85%", 0.85),
+    c("100%", 1.0),
+    c("125%", 1.25),
+    c("150%", 1.50),
+];
 
 const fn field(at: usize, kind: Kind) -> Target {
     Target::Field { at, kind }
@@ -413,6 +441,10 @@ pub const SETTINGS: &[Setting] = &[
             c("quality", 2.0 / 3.0),
             c("balanced", 0.58),
             c("performance", 0.5),
+            // Patch GTX 10: steps between performance and ultra performance, for cards where the frame's
+            // cost does not follow the render size much (GTX 1080: 0.5 ~21, 0.4 ~22.6, 0.333 ~23 frames a second).
+            c("0.45", 0.45),
+            c("0.4", 0.4),
             c("ultra performance", 1.0 / 3.0),
         ],
         when: When::Reset,
@@ -635,6 +667,36 @@ pub const SETTINGS: &[Setting] = &[
         choices: SWITCH,
         when: When::Start("the hook is placed once, before the title starts"),
         env: Some("LARP_WEATHER_FIX"),
+    },
+    Setting {
+        key: "crowd_density",
+        page: Page::Picture,
+        label: "Crowd density",
+        about: "People in the street, from 0% to 150% of the game's, changed while playing: fewer people, less work for the processor in town. 100%: as the game. Game build 1.0.2.1 only (from VODKA).",
+        target: Target::CrowdDensity,
+        choices: DENSITY,
+        when: When::Now,
+        env: Some("LARP_CROWD_DENSITY"),
+    },
+    Setting {
+        key: "traffic_density",
+        page: Page::Picture,
+        label: "Traffic density",
+        about: "Cars on the roads and parked, from 0% to 150% of the game's, changed while playing: fewer cars, less work for the processor in town. 100%: as the game. Game build 1.0.2.1 only (from VODKA).",
+        target: Target::TrafficDensity,
+        choices: DENSITY,
+        when: When::Now,
+        env: Some("LARP_TRAFFIC_DENSITY"),
+    },
+    Setting {
+        key: "far_shadows",
+        page: Page::Picture,
+        label: "Far shadows",
+        about: "The sun's far shadows, changed while playing. Full: drawn every frame. One in three: the two far cascades drawn one frame in three and held in between (faster; far shadows of what moves step). Light: objects cast no shadow in the two far cascades (fastest; seen 5 to 25 m ahead). Default: as the launcher's variables say (LARP_SHADOW_FAR_EVERY with LARP_SHADOW_FAR_FREEZE, LARP_SKIP_SHADOW_MESH), full without them; a choice here wins over them.",
+        target: Target::FarShadows,
+        choices: &[c("full", 0.0), c("one in three", 1.0), c("light", 2.0)],
+        when: When::Now,
+        env: None,
     },
     Setting {
         key: "scaling_mode",

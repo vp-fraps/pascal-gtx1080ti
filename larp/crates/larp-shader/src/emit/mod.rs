@@ -174,6 +174,52 @@ pub fn loop_report() -> bool {
     })
 }
 
+/// `LARP_SHADER_RAW_LOADS=1` (off by default; GTX10 pack, after
+/// JonasGMorsch/larp-amd-rdna2 9ac8262): fewer instructions around raw and
+/// constant loads. A raw load of several dwords is one load of up to four,
+/// as the console reads it; the bound on a byte offset `base + k` is put on
+/// the base, so the host compiler merges the loads of one base; a constant
+/// offset on a view shift skips the wrap check; and a pixel program's first
+/// lane value is kept uniform outside loops (`helper_reads_own`). It
+/// changes the translation, so it is part of the shader cache's key
+/// ([`crate::SWITCHES`]).
+pub fn raw_loads() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("LARP_SHADER_RAW_LOADS")
+            .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"))
+    })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// For tests on this thread: [`f16_rne`] on or off, whatever the environment.
+    static TEST_F16_RNE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn set_test_f16_rne(on: Option<bool>) -> Option<bool> {
+    TEST_F16_RNE.replace(on)
+}
+
+/// `LARP_SHADER_F16_RNE=1` (off by default; GTX10 pack, larpcity/larp
+/// #3825): an f32 narrowed to an f16 to nearest even takes 17 operations
+/// from one rounded float add (`lower.rs` `f16_bits_rne`) instead of the 42
+/// of the bit path, with the same bits for every input. For hosts without
+/// 16-bit float operations (Pascal). It changes the translation, so it is
+/// part of the shader cache's key ([`crate::SWITCHES`]).
+pub fn f16_rne() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_F16_RNE.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("LARP_SHADER_F16_RNE")
+            .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"))
+    })
+}
+
 /// The clean-up passes that run over a translated program before it is
 /// written (`bitcode::opt`): a set of that module's pass bits. Every pass
 /// is exact, so the switch is for telling a translator fault from a
@@ -189,11 +235,55 @@ pub fn loop_report() -> bool {
 ///   64 one read for one place of a buffer the program cannot change,
 ///   over the blocks above it.
 ///
+/// Passes no value of `LARP_SHADER_OPT` turns on, each by a switch of its
+/// own (`extra_passes`); all unset, the translation is larp's (whose
+/// simplification of the control flow, larpcity/larp #3758, the GTX10 pack
+/// had behind `LARP_SHADER_CFG` on 1.3.0: in [`bitcode::opt::ALL`] since
+/// 1.3.1):
+/// - `LARP_SHADER_DIAMONDS=1`: small pure diamonds made `select`s
+///   (`bitcode::opt::DIAMONDS`, from the VODKA fork).
+///
 /// Part of the translation: the shader cache keys on it (`larp-gpu`'s
 /// does).
 pub fn shader_opt() -> u32 {
     static PASSES: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    *PASSES.get_or_init(|| parse_shader_opt(std::env::var("LARP_SHADER_OPT").ok().as_deref()))
+    *PASSES.get_or_init(|| {
+        parse_shader_opt(std::env::var("LARP_SHADER_OPT").ok().as_deref())
+            | extra_passes(|name| std::env::var(name).ok())
+    })
+}
+
+/// The switches of the passes outside [`bitcode::opt::ALL`], each with its
+/// pass bits (all of them in `crate::SWITCHES`).
+pub(crate) const EXTRA_SWITCHES: &[(&str, u32)] =
+    &[("LARP_SHADER_DIAMONDS", bitcode::opt::DIAMONDS)];
+
+/// The passes outside [`bitcode::opt::ALL`] their switches turn on (`var`
+/// reads one): `1`, `on`, `true` or `yes`; none for anything else.
+fn extra_passes(var: impl Fn(&str) -> Option<String>) -> u32 {
+    let on = |v: Option<String>| {
+        v.is_some_and(|v| ["1", "on", "true", "yes"].iter().any(|w| v.trim().eq_ignore_ascii_case(w)))
+    };
+    EXTRA_SWITCHES.iter().filter(|(name, _)| on(var(name))).fold(0, |passes, (_, bits)| passes | bits)
+}
+
+#[cfg(test)]
+#[test]
+fn extra_passes_are_off_unless_asked() {
+    let extra = EXTRA_SWITCHES.iter().fold(0, |all, (_, bits)| all | bits);
+    assert_eq!(extra & bitcode::opt::ALL, 0, "an extra pass is on by default");
+    assert_eq!(parse_shader_opt(Some("0xffffffff")) & extra, 0);
+    for (name, _) in EXTRA_SWITCHES {
+        assert!(crate::SWITCHES.contains(name), "{name} is not keyed by the shader cache");
+    }
+    for off in [None, Some(""), Some("0"), Some("off"), Some("2")] {
+        assert_eq!(extra_passes(|_| off.map(str::to_owned)), 0, "{off:?}");
+    }
+    for on in ["1", " on", "TRUE", "yes\r\n"] {
+        for &(name, bits) in EXTRA_SWITCHES {
+            assert_eq!(extra_passes(|n| (n == name).then(|| on.to_owned())), bits, "{name}={on:?}");
+        }
+    }
 }
 
 /// `LARP_SHADER_OPT`'s value; every pass when it is unset or

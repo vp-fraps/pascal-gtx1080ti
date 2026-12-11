@@ -16,10 +16,13 @@
 //! `present` (swap chain).
 
 mod submitzones;
+mod background;
+mod submitahead;
 pub mod framewaits;
 #[cfg(feature = "aftermath")]
 mod aftermath;
 mod allocators;
+mod ambient;
 mod askwhy;
 mod texheap;
 mod barriers;
@@ -56,6 +59,7 @@ pub mod dlssfg;
 pub mod dof;
 pub mod mfg;
 pub mod slfg;
+pub mod farshadows;
 pub mod ffx;
 pub mod fsr;
 mod fsrfg;
@@ -80,6 +84,7 @@ mod perf_flags;
 pub use perf_flags::opt_fence_wait;
 pub mod dxgi;
 pub mod fence;
+pub mod livetune;
 pub mod frame;
 mod finals;
 pub mod cardzones;
@@ -92,6 +97,7 @@ pub(crate) mod hudless;
 mod host;
 pub mod nvapi;
 mod indirect;
+mod meshemu;
 pub mod list;
 #[cfg(feature = "diagnostics")]
 mod loopreport;
@@ -118,6 +124,7 @@ pub mod shader_replace;
 pub mod sharpen;
 mod memory;
 mod shadow;
+mod shadowfreeze;
 mod safecopy;
 mod staging;
 #[cfg(feature = "diagnostics")]
@@ -149,6 +156,7 @@ pub use host::{
     on_failure, on_frame_thread, on_presenter_message, on_report, set_borderless,
 };
 pub use output_mode::{set_default_present_cap, set_output_sizes, set_present_size};
+pub use draw::render_frame_begins;
 pub use hostmem::title_wc_heap;
 pub use titleviews::title_memory_view;
 /// For the runtime's changes of mapping (`larp-hle` xmem): `f`, a call

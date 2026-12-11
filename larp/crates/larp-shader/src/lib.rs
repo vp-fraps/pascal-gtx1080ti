@@ -131,6 +131,12 @@ pub fn aux_sources() -> &'static [&'static str] {
 pub const SWITCHES: &[&str] = &[
     "LARP_LOOP_REPORT",
     "LARP_MESH_EDGE_FLAGS",
+    "LARP_NAN_SCRUB",
+    "LARP_RT_MISS",
+    "LARP_SHADER_DIAMONDS",
+    "LARP_SHADER_F16_RNE",
+    "LARP_SHADER_F16_RTZ",
     "LARP_SHADER_LOOP_LIMIT",
     "LARP_SHADER_OPT",
+    "LARP_SHADER_RAW_LOADS",
 ];

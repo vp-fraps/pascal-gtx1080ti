@@ -178,6 +178,75 @@ mod gpu {
         [0x3D << 26 | 0x02 << 18 | (dst as u32) << 6 | (base as u32 >> 1), (soffset as u32) << 25]
     }
 
+    /// VOP2 `op vdst, src0, vsrc1` (`src0`: 0..105 = SGPR, 256..511 = VGPR).
+    const fn vop2(op: u8, vdst: u8, src0: u16, vsrc1: u8) -> u32 {
+        (op as u32) << 25 | (vdst as u32) << 17 | (vsrc1 as u32) << 9 | (src0 as u32 & 0x1FF)
+    }
+
+    /// f32 bit patterns for f16 conversion tests: a sweep of all of them, and per
+    /// exponent and sign the mantissas at each bit edge (ties, denormal and overflow edges).
+    fn f16_rtz_cases() -> Vec<u32> {
+        let mut xs: Vec<u32> = (0..=u32::MAX).step_by(65_521).collect();
+        for sign in [0, 0x8000_0000] {
+            for e in 0..=255u32 {
+                for j in 0..23 {
+                    for m in [1u32 << j, (1 << j) - 1, (1 << j) | 1, 3 << j, 0x7F_FFFF >> j, 0x7F_FFFF ^ (1 << j)] {
+                        xs.push(sign | e << 23 | (m & 0x7F_FFFF));
+                    }
+                }
+            }
+        }
+        xs
+    }
+
+    /// Whether the default hardware adapter is NVIDIA's (PCI vendor 0x10DE).
+    fn hardware_is_nvidia() -> bool {
+        // SAFETY: plain DXGI calls with valid out pointers.
+        unsafe {
+            let Ok(factory) = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0)) else {
+                return false;
+            };
+            factory.EnumAdapters1(0).and_then(|a| a.GetDesc1()).is_ok_and(|d| d.VendorId == 0x10DE)
+        }
+    }
+
+    /// `LARP_F16_RTZ_NATIVE`: the host's `legacyF32ToF16` gives the bits the bit path
+    /// gives toward zero (`v_cvt_pkrtz_f16_f32`), on the hardware (and WARP), for every
+    /// class of f32.
+    #[test]
+    fn f16_rtz_native_matches_the_bit_path() {
+        let body = [vop2(0x02f, 0, vgpr(1), 2)];
+        let cases: Vec<[u32; 4]> =
+            f16_rtz_cases().chunks(2).map(|p| [p[0], *p.get(1).unwrap_or(&0), 0, 0]).collect();
+        let bits = build_valu_cs(&body);
+        let was = lower::set_test_f16_rtz_native(Some(true));
+        let native = build_valu_cs(&body);
+        lower::set_test_f16_rtz_native(was);
+        assert_ne!(bits.dxil, native.dxil, "the switch changes nothing");
+        // The switch only acts on NVIDIA (`host_nvidia`); another vendor's conversion may
+        // round to nearest (D3D leaves it to the hardware), so only NVIDIA's hardware and
+        // WARP are compared.
+        let compared = |backend: &str| backend != "hardware" || hardware_is_nvidia();
+        let mut want = std::collections::HashMap::new();
+        run_cases(&bits, &cases, |backend, case, got| {
+            want.insert((backend.to_owned(), case), got);
+        });
+        let mut bad: Vec<String> = Vec::new();
+        run_cases(&native, &cases, |backend, case, got| {
+            if !compared(backend) {
+                return;
+            }
+            let w = want[&(backend.to_owned(), case)];
+            for (half, x) in [(0, case[0]), (16, case[1])] {
+                let (g, e) = (got >> half & 0xFFFF, w >> half & 0xFFFF);
+                if g != e && bad.len() < 40 {
+                    bad.push(format!("{backend}: {x:#010x} ({}) native {g:#06x} bits {e:#06x}", f32::from_bits(x)));
+                }
+            }
+        });
+        assert!(bad.is_empty(), "{} mismatches:\n{}", bad.len(), bad.join("\n"));
+    }
+
     /// A one-thread console compute program: 4 dwords of root constants in
     /// `s0..s3` (copied to `v1..v4`), the descriptor of a raw buffer from a
     /// table (user data `s4`) in `s[8:11]`; runs `body`, then stores `v0` to
@@ -1911,5 +1980,45 @@ mod gpu {
             }
         }
         assert!(saw_own_positive, "expected at least one wave64>32 on wave32-host case to run own_bits::find");
+    }
+
+    /// `v_cvt_f16_f32` (to nearest even) through the emitter, on the hardware adapter and
+    /// WARP: the conversion-free lowering (`lower.rs` `f16_bits_rne`) gives the bits of its
+    /// CPU model (which `rne_tests` holds to the bit path) for every f16 tie and its
+    /// neighbours over a stride of halves, both signs, the denormal, overflow and FTZ
+    /// edges, infinity and NaN payloads.
+    #[test]
+    fn f16_narrowing_to_nearest_even_matches_its_model_on_the_gpu() {
+        let mut inputs = vec![
+            0x0000_0000, 0x0000_0001, 0x007F_FFFF, 0x0080_0000, 0x3300_0000, 0x3300_0001,
+            0x3380_0000, 0x387F_E000, 0x387F_F000, 0x3880_0000, 0x3F80_0000, 0x477F_E000,
+            0x477F_EFFF, 0x477F_F000, 0x4780_0000, 0x7F7F_FFFF, 0x7F80_0000, 0x7F80_0001,
+            0x7FC0_0000, 0x7FBF_E000, 0x7FFF_FFFF, 0x7FA0_2000,
+        ];
+        for h in (0u32..0x7C00).step_by(37).chain([0x3FF, 0x400, 0x7BFF]) {
+            // The f32 value of half h and the tie above it, with their f32 neighbours.
+            let v = if h < 0x400 {
+                (h as f32 * 2f32.powi(-24)).to_bits()
+            } else {
+                (h & 0x3FF | 0x400) << 13 & 0x7F_FFFF | ((h >> 10) + 112) << 23
+            };
+            let tie = ((f32::from_bits(v) as f64 + 2f64.powi(((h >> 10).max(1) as i32) - 25)) as f32).to_bits();
+            for b in [v, tie] {
+                inputs.extend([b.wrapping_sub(1), b, b + 1]);
+            }
+        }
+        let inputs: Vec<u32> = inputs.iter().flat_map(|&x| [x, x | 0x8000_0000]).collect();
+        let cases: Vec<[u32; 4]> = inputs.iter().map(|&x| [x, 0, 0, 0]).collect();
+        let was = crate::emit::set_test_f16_rne(Some(true));
+        let shader = build_valu_cs(&[vop1(0x0A, 0, vgpr(1))]);
+        crate::emit::set_test_f16_rne(was);
+        let mut wrong = Vec::new();
+        run_cases(&shader, &cases, |label, [x, ..], got| {
+            let want = crate::emit::lower::f16_bits_rne_model(x, false);
+            if got & 0xFFFF != want && wrong.len() < 20 {
+                wrong.push(format!("{label}: {x:#010x} -> {:#06x}, want {want:#06x}", got & 0xFFFF));
+            }
+        });
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 }

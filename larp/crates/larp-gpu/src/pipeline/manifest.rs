@@ -49,9 +49,9 @@ const RECORD: usize = 32;
 const STALE: &str = "another build's, replaced at the next save";
 
 /// Variables of these names change nothing a blob's name follows from:
-/// runtime knobs, logging, stall and crash diagnostics, and this switch
-/// itself.
-const RUNTIME_ONLY: [&str; 19] = [
+/// runtime knobs, logging, stall and crash diagnostics, the pack's
+/// switches read at run time, and this switch itself.
+const RUNTIME_ONLY: [&str; 31] = [
     "LARP_PRELOAD",
     "LARP_KEEP_GRAPHICS_PIPELINES",
     "LARP_KEEP_DRAWN_PIPELINES",
@@ -71,6 +71,18 @@ const RUNTIME_ONLY: [&str; 19] = [
     "LARP_STACKS",
     "LARP_STACKS_AT_KILL",
     "LARP_TITLE_WATCHDOG",
+    "LARP_D3D12_BACKGROUND_OFF",
+    "LARP_TILES_BARRIER",
+    "LARP_KEEP_EMPTY_HEAPS",
+    "LARP_MIPS_TRIM_ONCE",
+    "LARP_SCRATCH_REUSE",
+    "LARP_SPLIT_LATE",
+    "LARP_ONE_LOCK_BIND",
+    "LARP_SUBMIT_AHEAD",
+    "LARP_PATCH_CLZERO",
+    "LARP_PATCH_WAITS",
+    "LARP_OPT_FEED_UNLOCKED",
+    "LARP_SHADOW_FAR_EVERY",
 ];
 /// Nor do those with these prefixes.
 const RUNTIME_ONLY_PREFIXES: [&str; 2] = ["LARP_PRELOAD_", "LARP_LOG_"];

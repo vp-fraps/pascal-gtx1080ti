@@ -51,6 +51,23 @@ Sans ray tracing matériel, la lumière indirecte du jeu laisse les intérieurs 
 |---|---|---|
 | `evsoft` | 1 | Exposition (F10 > Image > Exposition) à épaule douce : le sombre prend tout le gain, le blanc ne brûle plus. 0 = ancien EV qui coupe. |
 
+## Essais repris de VODKA (branche `vodka`)
+
+Voir `NOTES.md`, « Reprises de VODKA ». Une clé retirée du fichier garde sa dernière valeur : la remettre à son défaut plutôt que l’effacer.
+
+| Clé | Défaut | Effet |
+|---|---|---|
+| `fencewait` | 1 | Le jeu dort au lieu de tourner en boucle quand il attend la carte. 0 = sa propre attente. |
+| `byteviews` | 1 | Une liste réutilise la vue faite pour un même enregistrement. 0 = une vue à chaque fois. |
+| `xmalead` | 60 | Son : millisecondes décodées d'avance par voix XMA. 0 = coupé. |
+| `xmahold` | 50 | Son : millisecondes pendant lesquelles une voix à sec garde son décodeur. 0 = coupé. |
+| `xmaprio` | 2 | Son : priorité du fil du décodeur XMA, de -2 à 2 (2 = la plus haute ; 1 = l'ancien réglage). |
+| `xmapool` | 1 | Son : les tampons d'une voix XMA arrêtée servent à la suivante. 0 = refaits à chaque fois. |
+
+Au lancement seulement (`config-gtx10.cmd` ou `campagne.ps1`) : `LARP_DEFER_LISTS` (0 par défaut ; `1` ou `auto` : listes traduites par des fils de larp), `LARP_AUDIO_ASYNC` (actif ; `0` : Opus et réverbération de nouveau sur le fil son du jeu), `LARP_DENORMALS` (`keep` : dénormaux laissés tels quels).
+
+Ombres lointaines du soleil, au lancement (`config-gtx10.cmd`, vide = coupé) : `GTX10_OMBRES_RYTHME=2` (ou `3`) redessine les cascades lointaines une image sur 2 (ou 3) ; entre deux, rien n'y est dessiné ni effacé et l'ombre de l'image d'avant reste. `3,keep=1` : à partir de la 2e cascade (2 par défaut). Le lanceur la passe en `LARP_SHADOW_FAR_EVERY`. Se combine avec `GTX10_OMBRES=far`. Le journal dit ce qui est laissé : ligne `shadows: far cascades drawn one frame in N`.
+
 ## Diagnostic
 
 | Clé | Effet |

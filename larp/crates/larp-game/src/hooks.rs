@@ -1259,6 +1259,25 @@ impl AudioMixUnlock {
 /// 4. `ISpatialAudioClient::IsAudioObjectFormatSupported`
 /// 5. `ISpatialAudioClient::ActivateSpatialAudioStream`
 ///
+/// The title's population density getters, each returning a multiplier in
+/// `xmm0`; detoured so that it is scaled by ours (`larp_hle::population`,
+/// `apps/larp` `hooks.rs` `population`). Taken from VODKA 0.5.0
+/// (larpcity/larp#2563 by its note).
+#[derive(Debug, Clone, Copy)]
+pub struct Population {
+    /// The fraction of the pool of people wanted active (`sub rsp, 48h`;
+    /// `vmovaps [rsp+30h], xmm7`).
+    pub ped_desired_scale: Function,
+    /// The people's density of the zone (a leaf: `vmovss xmm0, [rip+d]`).
+    pub ped_density: Function,
+    /// The density of people at scenarios (a leaf, the same).
+    pub ped_scenario_density: Function,
+    /// The density of cars on the roads (a leaf, the same).
+    pub vehicle_density: Function,
+    /// The density of parked cars (a leaf, the same).
+    pub vehicle_parked_density: Function,
+}
+
 /// When `*force_stereo` (`title+0x9AE_A534`, `u8`, read at `0x1E7_F739` and
 /// `0x1E7_F760`) is non-zero, the initializer forces stereo format selection.
 /// Detoured by `larp_hle::spatial_fallback` to diagnose COM failures and fall
@@ -1386,6 +1405,7 @@ pub struct Hooks {
     /// earlier is followed by a new one. With 100h the constants lie on
     /// 256 bytes, which a constant buffer view on the PC must.
     pub constant_alignments: &'static [usize],
+    pub population: Option<Population>,
 }
 
 const HOOKS: &[Hooks] = &[Hooks {
@@ -1397,6 +1417,33 @@ const HOOKS: &[Hooks] = &[Hooks {
             rip_relative: &[],
         },
         default_compare: 0x10_A330,
+    }),
+    population: Some(Population {
+        ped_desired_scale: Function {
+            rva: 0x4_0580,
+            entry: &[0x48, 0x83, 0xEC, 0x48, 0xC5, 0xF8, 0x29, 0x7C, 0x24, 0x30],
+            rip_relative: &[],
+        },
+        ped_density: Function {
+            rva: 0x4ED_4F00,
+            entry: &[0xC5, 0xFA, 0x10, 0x05, 0x78, 0x09, 0xF0, 0x01],
+            rip_relative: &[4],
+        },
+        ped_scenario_density: Function {
+            rva: 0xE_9F40,
+            entry: &[0xC5, 0xFA, 0x10, 0x05, 0x3C, 0xB9, 0xCE, 0x06],
+            rip_relative: &[4],
+        },
+        vehicle_density: Function {
+            rva: 0x513_F300,
+            entry: &[0xC5, 0xFA, 0x10, 0x05, 0x0C, 0x8A, 0x36, 0x05],
+            rip_relative: &[4],
+        },
+        vehicle_parked_density: Function {
+            rva: 0x4F5_66A0,
+            entry: &[0xC5, 0xFA, 0x10, 0x05, 0x78, 0x16, 0x55, 0x05],
+            rip_relative: &[4],
+        },
     }),
     constant_alignments: &[0x4D9_F530, 0x4EE_CCD0, 0x3_78DD, 0x4_C11D, 0x248_D6ED, 0x248_D79D],
     pieces: Some(Pieces {
