@@ -85,6 +85,9 @@ set "LARP_ASYNC_MESH=20"
 rem Ombres lointaines du soleil (2 cascades sur 4) sans les objets mesh : +3 %% d'img/s, ombres plus courtes au loin.
 rem Coupe par defaut ; GTX10_OMBRES=far dans config-gtx10.cmd pour l'activer.
 set "LARP_SKIP_SHADOW_MESH=%GTX10_OMBRES%"
+rem Ombres lointaines redessinees une image sur N seulement (2 ou 3), celles de l'image d'avant gardees entre deux.
+rem Coupe par defaut ; GTX10_OMBRES_RYTHME=2 dans config-gtx10.cmd ("3,keep=1" : a partir de la 2e cascade).
+set "LARP_SHADOW_FAR_EVERY=%GTX10_OMBRES_RYTHME%"
 if /i "%~1"=="precompile" set "LARP_PRELOAD=1"
 if /i "%~1"=="dred" set "LARP_D3D12_DRED=1"
 rem Lumiere indirecte de substitution (sans RT materiel, les interieurs seraient noirs). Reglages en direct dans
@@ -175,6 +178,8 @@ if errorlevel 2 ( set "MANETTE=1" ) else ( set "MANETTE=0" )
   echo set "GTX10_THREADS_MENU=6"
   echo rem Ombres lointaines du soleil sans les objets mesh, +3 %% d'img/s / far sun shadows without mesh objects, +3 %% fps: far
   echo set "GTX10_OMBRES="
+  echo rem Ombres lointaines redessinees une image sur N, celles d'avant gardees entre deux / far shadows redrawn one frame in N, the last ones kept between: 2 or 3
+  echo set "GTX10_OMBRES_RYTHME="
 )
 echo %Q_FAIT%
 exit /b 0
