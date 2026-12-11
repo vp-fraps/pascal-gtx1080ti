@@ -262,7 +262,7 @@ Au passage : les tests de `larp-gpu` ne se compilaient plus depuis le patch (cha
 - File de calcul asynchrone (activée par défaut chez VODKA) : souvent lente sur Pascal, et absente de larp 1.3.0.
 - `HostHeap::make_from` sans verrou : utile surtout avec plusieurs traducteurs ; à revoir si `LARP_DEFER_LISTS` gagne ici.
 - `mips::submission` une fois par image au lieu d'une fois par envoi (larpcity #3035) : petit ; repris ensuite, coupé par défaut (« Reprises d'autres forks », `LARP_MIPS_TRIM_ONCE`).
-- Passes du compilateur de shaders (OceanDrive `fold_simple_diamonds`, lectures de descripteurs par 4, #3758) : touchent la traduction des shaders, donc tout le cache de pipelines à refaire.
+- Passes du compilateur de shaders (OceanDrive `fold_simple_diamonds`, lectures de descripteurs par 4, #3758) : touchent la traduction des shaders, donc tout le cache de pipelines à refaire. Reprises depuis dans la branche `shaders`, coupées par défaut : voir « Passe de simplification des shaders ».
 - Bouclier « 8 Go de mémoire vidéo » (priorités de résidence) : ne vise que les cartes de moins de 10 Go ; la 1080 Ti en a 11 (à revoir pour une 1070 ou 1080).
 - Priorités du compilateur du pilote et des fils « D3D Background Thread », bridage des fils de compilation quand la mémoire validée de Windows manque (#129) : touchent `pipeline/make.rs`, où le patch met déjà en pause les fils de compilation (2 en jeu).
 - Classe MMCSS « Pro Audio » : déjà essayée (#2022), pire à l'oreille ; non reprise.
@@ -332,6 +332,84 @@ Ce que la PR #3326 change même coupée : le corps de `Host::submit` passe dans 
 2. `tilesbarrier=0/1` en direct, sur l'image : arêtes en intérieur et en extérieur, de jour.
 3. Au lancement, un à la fois avec `outils\campagne.ps1` : d'abord `LARP_PATCH_CLZERO=0` + `LARP_PATCH_WAITS=0` contre le défaut (le remplacement, le plus prometteur ici), puis `LARP_OPT_FEED_UNLOCKED=1`, `LARP_SUBMIT_AHEAD=1`, puis `LARP_D3D12_BACKGROUND_OFF=1` dès le départ.
 4. Stabilité : `LARP_KEEP_EMPTY_HEAPS=1` sur une longue partie (au-delà des ~15 min où la carte se perd), après l'essai DRED.
+
+## Passe de simplification des shaders (10/12)
+
+La branche `shaders` part de `vodka`. Elle ajoute trois passes au traducteur de shaders, chacune derrière son interrupteur, **toutes coupées par défaut**. Rien n'est mesuré en jeu.
+
+Les chiffres sont comptés hors du jeu par l'outil `compter-passes` (commit `3c6d039`). Il traduit, comme sur une carte NVIDIA (vagues de 32, `LARP_RT_MISS=1`), les 19 072 programmes de la liste de pipelines du joueur (`created-shaders.bin`). La liste nomme 88 890 pipelines. Les « pipelines touchées » sont celles qui nomment au moins un programme changé : le pilote les recompile.
+
+| Commit | Interrupteur (au lancement) | Ce qu'il fait | Origine | Programmes changés | Pipelines touchées | Paires meshemu |
+|---|---|---|---|---|---|---|
+| `5299cf7` | `LARP_SHADER_CFG=1` | Simplifie le flot de contrôle dans les passes de nettoyage : blocs vides, sauts en chaîne, blocs fusionnés. | Pull request larpcity/larp #3758 avec ses 18 tests (sur `main` de larp, dans aucune version publiée) | 4 546 (-0,06 % d'octets) | 13 120 | 2 734 |
+| `665213d` | `LARP_SHADER_DIAMONDS=1` | Change en `select` les petits losanges purs (un `if` à deux bras de 4 instructions au plus). | VODKA `fold_simple_diamonds` (skuza-oss/vodka `6d08b4d`, d'après OceanDrive) | 146 | 379 | — |
+| `c742f83` | `LARP_SHADER_RAW_LOADS=1` | Lit en un seul chargement (4 mots au plus) ce qui en prenait plusieurs ; pose la borne sur la base d'un décalage ; saute le test de bouclage sur un décalage constant ; garde la valeur de la première voie uniforme hors des boucles. | JonasGMorsch/larp-amd-rdna2 `9ac8262`, reporté à la main, mesuré en amont sur RADV seulement | 17 938 (-6,5 % d'octets) | 74 401 | 6 562 (toutes) |
+| | les trois | | | 17 989 (-6,6 %) | 74 447 | 6 562 |
+| (déjà dans 1.3.0) | `LARP_HOST_FLOAT=1` | Voies rapides des flottants (min/max, `legacy_mul`, `med3`), sur NVIDIA seulement. | larp 1.3.0 (`emit/lower.rs`) | 14 295 (-2,1 %) | 62 971 | 6 140 |
+| | `RAW_LOADS` + `HOST_FLOAT` | | | 18 179 | 83 066 | |
+
+- **Valeurs acceptées** : `1`, `on`, `true` ou `yes`. `LARP_HOST_FLOAT` prend `1`, `on` ou un masque de 1 à 7.
+- **Comparaison avec l'amont** : la PR #3758 y changeait 5 334 programmes sur 25 689 (-0,06 % d'octets), du même ordre qu'ici.
+- **`LARP_SHADER_RAW_LOADS` est le seul gros changement.** Il touche 94 % des programmes : l'activer revient à recompiler presque tout le cache de pipelines.
+
+**Validation** avec le validateur DXIL (`dxil.dll` du DXC du dépôt), sur les programmes changés :
+- les 17 989 programmes que changent les trois passes ensemble ;
+- les 4 623 que changent `CFG` + `DIAMONDS` ;
+- 3 000 programmes, tirés au hasard, parmi ceux que change `HOST_FLOAT`.
+
+Passes coupées, le validateur refuse déjà les mêmes programmes : 120, 17 et 23 (signatures d'entrée ou de sortie, modes d'interpolation). Les passes n'ajoutent ni n'enlèvent aucun refus.
+- Aucune traduction ne tombe en erreur, quelle que soit la combinaison.
+
+**Tests de `larp-shader`** :
+- 71 réussis et 4 ignorés, avec et sans `--features host`, hors tests sur la carte (`--skip gpu`).
+- Ils comprennent les 18 tests de la PR #3758 et 4 nouveaux : `without_cfg_the_blocks_stay_as_before`, `simple_diamond_becomes_a_select`, `int_sum_sees_through_adds_of_constants` et `extra_passes_are_off_unless_asked`.
+
+**meshemu** : sur 300 paires tirées au hasard parmi celles que les trois passes changent, `meshemu-conv all` donne le même résultat passes coupées et passes actives. Les 300 sont converties (297 en voie « corner »), aucun échec.
+
+### Effet sur le cache
+
+- **Le nouvel exe sans aucune variable traduit chaque programme octet pour octet comme avant.** C'est vérifié sur les 19 072 programmes : 0 différence avec l'exe de `vodka`.
+  - La clé du cache des shaders contient les sources de `larp-shader`. Au premier lancement, le processeur retraduit donc tout une fois : ~6 à 7 min sur 6 fils, et environ 1,9 Go de plus dans `C:\Larp\cache\shaders`.
+  - Les pipelines, elles, sont rangées sous le contenu de leur DXIL : le pilote n'en recompile **aucune**.
+  - Seul l'index de démarrage (`C:\Larp\cache\warm-manifest-v1.bin`) est refait, comme à chaque nouvel exe.
+- **Chaque combinaison d'interrupteurs, `LARP_HOST_FLOAT` compris, a sa propre clé.** Elle coûte une traduction complète de plus (~7 min, ~1,9 Go). Le pilote ne compile que les pipelines touchées (tableau), et meshemu ne convertit que les paires changées.
+- **Rien n'est effacé.** Les traductions et les pipelines d'avant restent sur le disque. Revenir à une combinaison déjà faite, ou à l'ancien exe, retrouve son cache sans recompiler.
+- **`LARP_HOST_FLOAT` se combine avec les trois passes.** Il agit pendant la traduction, et les passes nettoient ensuite le résultat. Avec `RAW_LOADS`, les deux ensemble touchent 83 066 pipelines : autant tout précompiler une seule fois avec les deux, plutôt que deux fois chacun.
+- **Durées estimées** : une précompilation complète a pris ~26 min (mesurée sur 1.3.1-rc.3). On en déduit :
+  - `LARP_SHADER_CFG` (15 % des pipelines) : ~10 à 15 min.
+  - `RAW_LOADS`, `HOST_FLOAT` ou les quatre : ~25 à 30 min.
+  - Les paires meshemu se convertissent ensuite en jeu, en tâche de fond : ~0,12 s par paire sur 4 fils, soit ~13 min pour les 6 562.
+
+### Marche à suivre pour la nuit (jeu fermé)
+
+1. **Sauvegarde** (facultative, car rien n'est effacé) :
+   - copier `C:\Larp\cache\pipelines` (2,5 Go), `C:\Larp\cache\warm-manifest-v1.bin` et `C:\Larp\bin\meshemu\cache` (6 Go) ;
+   - garder l'exe en place sous un autre nom.
+2. **Référence** : installer `C:\Dev\essai-shaders\larp.exe` et son dossier `shader-replace`, sans variable. Lancer `jeu\Jouer-GTX10.cmd precompile` : c'est une retraduction seule, ~7 min, sans recompilation.
+3. **Essai** : ajouter dans `config-gtx10.cmd` les lignes voulues, puis relancer `Jouer-GTX10.cmd precompile` (~25 à 30 min avec `RAW_LOADS`). Pour tout essayer d'un coup :
+   ```
+   set "LARP_SHADER_CFG=1"
+   set "LARP_SHADER_DIAMONDS=1"
+   set "LARP_SHADER_RAW_LOADS=1"
+   set "LARP_HOST_FLOAT=1"
+   ```
+4. **meshemu** : il voit comme neuves les paires mesh/pixel dont un programme change.
+   - Le premier lancement les convertit en tâche de fond (voie lente).
+   - La voie rapide « corner » ne revient qu'au lancement suivant (`jeu\bin\meshemu-corner-maj.ps1`).
+   - Donc jouer une fois quelques minutes dans les lieux de mesure, quitter, relancer, **puis** mesurer.
+5. **Mesure en A/B** : ne changer que `config-gtx10.cmd` entre deux lancements. Chaque réglage retrouve son cache, sans recompiler.
+   - Si l'ensemble gagne, ou montre un défaut d'image, chercher le coupable passe par passe. Cela demande une précompilation de plus par combinaison.
+   - Commencer par `RAW_LOADS` seul : c'est la passe qui change le plus, et la seule qui n'a jamais tourné sur une carte NVIDIA.
+6. **Retour arrière** : enlever les lignes de `config-gtx10.cmd`, ou remettre l'ancien exe ; le cache d'avant est encore là. Pour un défaut d'image : noter le lieu, couper la passe, relancer.
+
+### Écarté
+
+- **Lectures de descripteurs par 4 (VODKA)** : c'est une retouche du masque dans `place_descriptors`, une fonction de VODKA que notre base n'a pas. Rien à porter seul.
+- **JonasGMorsch `2839a54`** (LICM, élimination de barrières, `HOIST`, `LARP_LICM_CBUF`, 2 000 lignes) :
+  - il est bâti sur une base qui a divergé, et il est en conflit avec la PR #3758 dans `optimise` et `merge` ;
+  - l'amont l'a mis de côté : élimination de barrières non validée, gains mêlés ;
+  - l'amont l'a recoupé en deux PR ouvertes, #4534 (`HOIST`) et #4536 (LICM), sur un `main` plus récent. Elles ne s'appliquent pas non plus (5 morceaux sur 9 refusés). À reprendre quand elles seront fusionnées.
+- **JonasGMorsch `33abdf5`** (`LARP_W32_BARRIER_OPT`, PR larp #772 ouverte) : il dépend de l'élimination de barrières de `2839a54`.
 
 ## Lossless Scaling (génération d'images sur une 2e carte)
 
