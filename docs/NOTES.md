@@ -415,6 +415,8 @@ Passes coupées, le validateur refuse déjà les mêmes programmes : 120, 17 et 
 
 La branche `essai-1112` part de `vodka`. Elle reprend la branche `shaders`, puis ajoute les modifications ci-dessous, une par commit. **Les interrupteurs sont tous coupés par défaut** : sans variable, l'exe se comporte comme celui de `vodka` + `shaders`. Les reprises de stabilité, elles, n'ont pas d'interrupteur. Rien n'est mesuré en jeu.
 
+L'exe est `C:\Dev\essai-1112\larp.exe` (MD5 `436f524b78daa4ed55fb3f38b24abdbf`), avec son dossier `shader-replace`, identique à celui d'`essai-shaders`. Pour l'installer, suivre la marche « pour la nuit » plus haut.
+
 | Commit | Interrupteur | Ce qu'il fait | Origine |
 |---|---|---|---|
 | `c08a04d` | `GTX10_OMBRES_RYTHME=N` dans `config-gtx10.cmd` (→ `LARP_SHADOW_FAR_EVERY`) | Ombres lointaines du soleil redessinées une image sur N (N de 2 à 8). Les 2 cellules proches de l'atlas sont redessinées à chaque image. | écrit ici, dans la même idée que `GTX10_OMBRES` |
@@ -443,6 +445,19 @@ Toutes ces PR sont sous licence GPL-3.0-or-later, comme larp.
 - **Les deux interrupteurs entrent dans la clé du cache** (`larp_shader::SWITCHES`).
   - Chaque combinaison a donc sa propre traduction.
   - Tout coupé, la traduction est identique octet pour octet : le pilote ne recompile aucune pipeline (voir « Effet sur le cache » plus haut). Il y aura seulement la retraduction d'environ 7 min au premier lancement, comme pour tout nouvel exe.
+- **Comptes hors du jeu** (`compter-passes`, 19 072 programmes, vagues de 32, `LARP_RT_MISS=1`, comme plus haut) :
+
+  | Réglage | Programmes changés | Octets des programmes changés | Pipelines touchées (sur 88 890) |
+  |---|---|---|---|
+  | aucun | **0** (identique octet pour octet à `corpus-shaders\base.txt`, l'exe de `shaders`) | — | 0 |
+  | `LARP_SHADER_F16_RNE=1` | 5 949 | −1,9 % | 15 498 |
+  | `LARP_SHADER_F16_RTZ=1` | 3 501 | −1,5 % | 10 240 |
+
+  Les listes sont dans `C:\Dev\corpus-shaders\essai-1112\`. Aucune traduction ne tombe en erreur. Une précompilation avec l'un ou l'autre prendrait environ 10 à 15 min.
+- **Tests** : `larp-shader` 72 réussis et 4 ignorés, avec et sans `--features host`, hors tests sur la carte. `larp-gpu` : 494 réussis et 32 ignorés.
+- **Pas encore fait** :
+  - les tests fp16 sur la carte (`cargo test -p larp-shader --features host -- f16`, jeu fermé). Un essai, lancé par erreur pendant que le jeu tournait, a échoué : à refaire jeu fermé avant d'activer un interrupteur ;
+  - la validation DXIL. Le `dxil.dll` du SDK Windows plante au chargement, et celui de `C:\Dev\outils\dxc` vient d'un téléchargement.
 - **Validation** : ni l'une ni l'autre n'a jamais tourné en jeu. #3825 est validée en amont sur RADV, #5343 sur NVIDIA. Un défaut d'image (couleurs, halos, brouillard) les désigne.
 
 ### Écarté
