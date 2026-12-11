@@ -2,44 +2,55 @@
 
 *[Français](README.md)*
 
-Fork of [cicicitroen/pascal-gtx10](https://github.com/cicicitroen/pascal-gtx10), the pack that makes the game playable with [larp](https://github.com/larpcity/larp) on NVIDIA GTX 10 cards. This fork is about the **GTX 1080 Ti**: settings measured on that card, and what goes with them. It does not publish a pack of its own: **install the original pack**, then add what follows.
+Fork of [cicicitroen/pascal-gtx10](https://github.com/cicicitroen/pascal-gtx10), the pack that makes the game playable with [larp](https://github.com/larpcity/larp) on NVIDIA GTX 10 cards. This fork is about the **GTX 1080 Ti**: settings measured on that card, and what goes with them.
 
 ## What this fork adds
 
-- **Gamepad**: the launcher asks "Keyboard and mouse or Gamepad"; with the gamepad, its buttons are shown on screen instead of keyboard keys. Offered to the original pack's author.
-- **Settings measured on a GTX 1080 Ti** (below), with the details in [docs/NOTES.md](docs/NOTES.md) (in French).
-- **A measuring tool**, [`outils/campagne.ps1`](outils/campagne.ps1): it starts the game again on the same save and the same view, records the frame rate, takes a screenshot, and can cut the game's programs one by one to see what each costs.
-- **larp 1.3.0**: this repository's larp sources moved from 1.2.6-rc.1 to the stable 1.3.0, with the GTX10 patch ported and nothing else changed. The original pack still ships larp 1.2.6: to run 1.3.0, build it (`outils/compiler-larp.ps1`).
-- **Branch [`larp-1.3.1`](../../tree/larp-1.3.1)** (experimental): the GTX10 patch ported to larp 1.3.1-rc.3, and sound experiments.
+Everything is in the `main` branch. What is new compared with the original pack is **off by default** and set in `config-gtx10.cmd`, unless stated.
+
+**Launcher**
+- **Gamepad**: the launcher asks "Keyboard and mouse or Gamepad"; with the gamepad, its buttons are shown on screen (offered to the original pack).
+- **FSR sharpening**: `GTX10_NETTETE=0.2` (from `off` to `1`, 0.5 by default) for a softer picture (offered to the original pack).
+
+**larp 1.3.0** (instead of 1.2.6), GTX10 patch ported (offered to the original pack), plus:
+- **Sound**, on by default: XMA decoded ahead, decoder at high priority, Opus and reverb on their own threads (taken from VODKA and larp PR #3858): against crackling when many sounds start.
+- **Crowd and traffic density** adjustable in game (F10), fence waits through `WaitOnAddress`, denormals flushed to zero (taken from VODKA).
+- **A dozen trial switches** taken from other forks and from larp PRs still open (lists translated on worker threads, split submissions, empty texture heaps kept…), all off: their measurements are in [docs/NOTES.md](docs/NOTES.md) (in French). None gives a measurable gain on a 1080 Ti, apart from the recommended settings below.
+- **Three shader translator passes** (`LARP_SHADER_CFG`, `LARP_SHADER_RAW_LOADS`, `LARP_HOST_FLOAT`), off: 0 to +6 %, within the noise or nearly; each needs its own pipeline compilation.
+
+**meshemu**: a set of lighter "corner" shaders (`MESHEMU_CORNER_SET=lite`), checked on screen, neutral in speed.
+
+**Measuring tools**: [`outils/campagne.ps1`](outils/campagne.ps1) starts the game again on the same save and view, records the frame rate, takes a screenshot, and can cut the game's programs one by one. `LARP_CARD_TIMES=300` gives the card time per frame and per program.
+
+**Trial branches**
+- [`essai-1112`](../../tree/essai-1112): far shadows redrawn one frame in N (`GTX10_OMBRES_RYTHME`, in progress: they flicker when the camera moves), two fp16 roundings for shaders (dropped: black cars), five larp stability fixes.
+- [`larp-1.3.1`](../../tree/larp-1.3.1): the GTX10 patch on larp 1.3.1-rc.3.
 
 ### Install
 
-1. Install the original pack with its [guide](https://github.com/cicicitroen/pascal-gtx10/blob/main/GUIDE.en.md) (tested with its version 1.2).
-2. Replace `C:\Larp\Jouer-GTX10.cmd` with [`jeu/Jouer-GTX10.cmd`](jeu/Jouer-GTX10.cmd) from this repository.
-3. Delete `C:\Larp\config-gtx10.cmd` so the launcher asks its questions again (the gamepad one included), or add `set "GTX10_MANETTE=1"` to it.
+This fork does not publish a pack of its own: **install the original pack**, then:
+- **Recommended settings only** (below): `GTX10_OMBRES`, `LARP_REFLEX` and `LARP_ONE_QUEUE` already work with the original pack v1.2. Nothing to build: add the lines to `config-gtx10.cmd`.
+- **Launcher** (gamepad, sharpening): replace `C:\Larp\Jouer-GTX10.cmd` with [`jeu/Jouer-GTX10.cmd`](jeu/Jouer-GTX10.cmd), then delete `config-gtx10.cmd` so the launcher asks its questions again.
+- **larp 1.3.0 and the rest**: build (`outils/compiler-larp.ps1`, `outils/compiler-meshemu.ps1`, see [docs/COMPILER.md](docs/COMPILER.md)), then replace `bin\larp.exe` and `bin\d3d12.dll`. On first start larp translates its shaders again (about 7 min); pipelines already compiled stay valid.
 
 ## Recommended settings on a GTX 1080 Ti
 
-Frame rates measured on a GTX 1080 Ti, 1920x1080 output, same save and same view (average over 60 s):
+Measured on a GTX 1080 Ti, 1920x1080 output, `balanced` scale (0.58), same save and same view, 60 s per run, references redone every 4 to 5 runs (details: [docs/NOTES.md](docs/NOTES.md), runs of 10 to 11 December):
 
-| Render scale (`upscaler_mode`) | No option | Far shadows cut (`GTX10_OMBRES=far`) |
-|---|---|---|
-| native (1.0) | 13.8 | 14.8 |
-| balanced (0.58) | 18.8 | 19.8 |
+| Setting, in `config-gtx10.cmd` | Gain |
+|---|---|
+| `set "GTX10_OMBRES=far"` (far sun shadows without mesh objects) | +6 to +8 % |
+| `set "LARP_REFLEX=off"` | +5 % |
+| `set "LARP_ONE_QUEUE=1"` | +4 to +5 % |
+| **all three together** | **+10 %** (19.6 → 21.6 fps) |
 
-- **Recommended: `balanced` (0.58) and `GTX10_OMBRES=far`.** A little under 20 frames per second, about what 0.4 gives, with a much sharper picture. On this card a lower render scale gains little: the cost follows the number of objects drawn more than the number of pixels.
-  - `upscaler_mode = balanced` in `data\7952987A\settings.ini` (or F10 > Picture).
-  - `set "GTX10_OMBRES=far"` in `config-gtx10.cmd`.
-- **Frame generation** (F10): smoother to the eye, but a trail shows behind the car when driving fast.
+- **Scale**: `upscaler_mode = balanced` (F10 > Picture). Lower gains little: the card is limited by the number of objects drawn more than by pixels. Scale 0.5 with `GTX10_NETTETE=0.2` adds about +12 %, with a softer picture.
+- **1280x720 output**: +12 %, but the picture is much blurrier.
+- **Frame generation** (F10): smoother to the eye, but a trail behind the car when driving fast.
 
-Measured **with no effect** on this card (details in [docs/NOTES.md](docs/NOTES.md)):
-- the game's "untested" settings (detail distance, grass, vehicles and so on);
-- the processor thread settings (`LARP_CORES`, `LARP_REFLEX_SLEEP`, `LARP_WAIT_SPIN_US`);
-- cutting more shadows than `far` (`keep=1`, `all`);
-- cutting the game's programs: nothing comes free, whatever weighs shows on screen;
-- larp 1.3.1: same frame rate at 0.58.
+Measured **with no effect** on this card: the game's "untested" settings (distances, grass, vehicles, global illumination…), textures one level down, processor thread settings, cutting more shadows than `far`, cutting the game's programs (whatever weighs shows on screen), larp 1.3.1 at 0.58. No crash in more than 110 measuring launches.
 
-Sound crackling when many sounds start at once is not fixed: two fixes proposed to larp were tried and made it worse (see the notes).
+Sound crackling when many sounds start at once is not fully fixed.
 
 ---
 

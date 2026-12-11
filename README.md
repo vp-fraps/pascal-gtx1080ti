@@ -2,44 +2,55 @@
 
 *[English](README.en.md)*
 
-Fork de [cicicitroen/pascal-gtx10](https://github.com/cicicitroen/pascal-gtx10), le pack qui rend le jeu jouable avec [larp](https://github.com/larpcity/larp) sur les cartes NVIDIA GTX 10. Ce fork est consacré à la **GTX 1080 Ti** : réglages mesurés sur cette carte, et ce qui les accompagne. Il ne publie pas de pack à lui : **on installe le pack d'origine**, puis on y ajoute ce qui suit.
+Fork de [cicicitroen/pascal-gtx10](https://github.com/cicicitroen/pascal-gtx10), le pack qui rend le jeu jouable avec [larp](https://github.com/larpcity/larp) sur les cartes NVIDIA GTX 10. Ce fork est consacré à la **GTX 1080 Ti** : réglages mesurés sur cette carte, et ce qui les accompagne.
 
 ## Ce que ce fork ajoute
 
-- **Manette** : le lanceur demande « Clavier-souris ou Manette » ; avec la manette, ce sont ses boutons qui s'affichent à l'écran, pas les touches du clavier. Proposé à l'auteur du pack d'origine.
-- **Réglages mesurés sur GTX 1080 Ti** (ci-dessous), avec le détail dans [docs/NOTES.md](docs/NOTES.md).
-- **Un outil de mesure**, [`outils/campagne.ps1`](outils/campagne.ps1) : il relance le jeu sur la même sauvegarde et la même vue, relève les images par seconde, prend une capture, et peut couper des programmes du jeu un par un pour voir ce qu'ils coûtent.
-- **larp 1.3.0** : les sources de larp de ce dépôt sont passées de 1.2.6-rc.1 à la version stable 1.3.0, patch GTX10 porté sans autre changement. Le pack d'origine publie toujours larp 1.2.6 : pour profiter de 1.3.0, il faut compiler (`outils/compiler-larp.ps1`).
-- **Branche [`larp-1.3.1`](../../tree/larp-1.3.1)** (expérimentale) : le patch GTX10 porté sur larp 1.3.1-rc.3, et des essais sur le son.
+Tout est dans la branche `main`. Ce qui est neuf par rapport au pack d'origine est **coupé par défaut** et se règle dans `config-gtx10.cmd`, sauf mention.
+
+**Lanceur**
+- **Manette** : le lanceur demande « Clavier-souris ou Manette » ; avec la manette, ce sont ses boutons qui s'affichent à l'écran (proposé au pack d'origine).
+- **Netteté de FSR** : `GTX10_NETTETE=0.2` (de `off` à `1`, 0.5 par défaut) pour une image plus douce (proposé au pack d'origine).
+
+**larp 1.3.0** (au lieu de 1.2.6), patch GTX10 porté (proposé au pack d'origine), avec en plus :
+- **Son**, actif par défaut : décodage XMA d'avance, décodeur en priorité haute, Opus et réverbération sur des fils à part (repris de VODKA et de la PR larp #3858) : contre les grésillements quand beaucoup de sons partent.
+- **Densité de la foule et de la circulation** réglables en jeu (F10), attente des fences par `WaitOnAddress`, nombres dénormaux ramenés à zéro (repris de VODKA).
+- **Une douzaine de réglages à l'essai**, repris d'autres forks et de PR de larp encore ouvertes (listes traduites par des fils, envois découpés, tas de textures gardés…), tous coupés : leurs mesures sont dans [docs/NOTES.md](docs/NOTES.md). Aucun n'apporte de gain mesurable sur une 1080 Ti, sauf les réglages conseillés plus bas.
+- **Trois passes du traducteur de shaders** (`LARP_SHADER_CFG`, `LARP_SHADER_RAW_LOADS`, `LARP_HOST_FLOAT`), coupées : de 0 à +6 %, dans le bruit ou presque ; chacune demande sa propre compilation des pipelines.
+
+**meshemu** : un jeu de shaders « corner » allégés (`MESHEMU_CORNER_SET=lite`), validé au rendu, neutre en vitesse.
+
+**Outils de mesure** : [`outils/campagne.ps1`](outils/campagne.ps1) relance le jeu sur la même sauvegarde et la même vue, relève les images par seconde, prend une capture, et peut couper des programmes du jeu un par un. `LARP_CARD_TIMES=300` donne le temps de la carte par image et par programme.
+
+**Branches à l'essai**
+- [`essai-1112`](../../tree/essai-1112) : ombres lointaines redessinées une image sur N (`GTX10_OMBRES_RYTHME`, en cours : elles clignotent quand la caméra bouge), deux arrondis fp16 des shaders (écartés : voitures noires), cinq correctifs de stabilité de larp.
+- [`larp-1.3.1`](../../tree/larp-1.3.1) : le patch GTX10 sur larp 1.3.1-rc.3.
 
 ### Installer
 
-1. Installer le pack d'origine en suivant son [guide](https://github.com/cicicitroen/pascal-gtx10/blob/main/GUIDE.md) (testé avec sa version 1.2).
-2. Remplacer `C:\Larp\Jouer-GTX10.cmd` par [`jeu/Jouer-GTX10.cmd`](jeu/Jouer-GTX10.cmd) de ce dépôt.
-3. Supprimer `C:\Larp\config-gtx10.cmd` pour que le lanceur repose ses questions (dont la manette), ou y ajouter `set "GTX10_MANETTE=1"`.
+Ce fork ne publie pas de pack à lui : **on installe le pack d'origine**, puis :
+- **Réglages conseillés seuls** (ci-dessous) : `GTX10_OMBRES`, `LARP_REFLEX` et `LARP_ONE_QUEUE` marchent déjà avec le pack d'origine v1.2. Rien à compiler : ajouter les lignes à `config-gtx10.cmd`.
+- **Lanceur** (manette, netteté) : remplacer `C:\Larp\Jouer-GTX10.cmd` par [`jeu/Jouer-GTX10.cmd`](jeu/Jouer-GTX10.cmd), puis supprimer `config-gtx10.cmd` pour que le lanceur repose ses questions.
+- **larp 1.3.0 et le reste** : compiler (`outils/compiler-larp.ps1`, `outils/compiler-meshemu.ps1`, voir [docs/COMPILER.md](docs/COMPILER.md)), puis remplacer `bin\larp.exe` et `bin\d3d12.dll`. Au premier lancement, larp retraduit ses shaders (environ 7 min) ; les pipelines déjà compilés restent valides.
 
 ## Réglages conseillés sur GTX 1080 Ti
 
-Images par seconde mesurées sur une GTX 1080 Ti, sortie 1920x1080, même sauvegarde et même vue (moyenne sur 60 s) :
+Mesurés sur une GTX 1080 Ti, sortie 1920x1080, échelle `balanced` (0.58), même sauvegarde et même vue, 60 s par essai, références refaites tous les 4 à 5 essais (détail : [docs/NOTES.md](docs/NOTES.md), campagnes du 10 au 11/12) :
 
-| Échelle de rendu (`upscaler_mode`) | Sans option | Ombres lointaines coupées (`GTX10_OMBRES=far`) |
-|---|---|---|
-| native (1.0) | 13,8 | 14,8 |
-| balanced (0.58) | 18,8 | 19,8 |
+| Réglage, dans `config-gtx10.cmd` | Gain |
+|---|---|
+| `set "GTX10_OMBRES=far"` (ombres lointaines du soleil sans les objets mesh) | +6 à +8 % |
+| `set "LARP_REFLEX=off"` | +5 % |
+| `set "LARP_ONE_QUEUE=1"` | +4 à +5 % |
+| **les trois ensemble** | **+10 %** (19,6 → 21,6 img/s) |
 
-- **Conseillé : `balanced` (0.58) et `GTX10_OMBRES=far`.** Un peu moins de 20 images par seconde, soit à peu près ce que donne 0.4, avec une image nettement plus fine. Sur cette carte, baisser la résolution rapporte peu : le coût suit le nombre d'objets dessinés plus que le nombre de pixels.
-  - `upscaler_mode = balanced` dans `data\7952987A\settings.ini` (ou F10 > Picture).
-  - `set "GTX10_OMBRES=far"` dans `config-gtx10.cmd`.
-- **Génération d'images** (F10) : plus fluide à l'œil, mais une traînée apparaît derrière la voiture quand on roule vite.
+- **Échelle** : `upscaler_mode = balanced` (F10 > Picture). Plus bas, on gagne peu : la carte est limitée par le nombre d'objets dessinés plus que par les pixels. L'échelle 0.5 avec `GTX10_NETTETE=0.2` ajoute environ +12 %, pour une image plus douce.
+- **Sortie en 1280x720** : +12 %, mais l'image est nettement plus floue.
+- **Génération d'images** (F10) : plus fluide à l'œil, mais une traînée derrière la voiture quand on roule vite.
 
-Mesuré **sans effet** sur cette carte (détail dans [docs/NOTES.md](docs/NOTES.md)) :
-- les réglages « non testés » du jeu (distance des détails, herbe, véhicules, etc.) ;
-- les réglages des fils du processeur (`LARP_CORES`, `LARP_REFLEX_SLEEP`, `LARP_WAIT_SPIN_US`) ;
-- couper plus d'ombres que `far` (`keep=1`, `all`) ;
-- couper des programmes du jeu : rien de gratuit, ce qui pèse se voit à l'écran ;
-- larp 1.3.1 : mêmes images par seconde à 0.58.
+Mesuré **sans effet** sur cette carte : les réglages « non testés » du jeu (distances, herbe, véhicules, illumination globale…), les textures un cran plus bas, les réglages des fils du processeur, couper plus d'ombres que `far`, couper des programmes du jeu (ce qui pèse se voit à l'écran), larp 1.3.1 à 0.58. Aucun plantage sur plus de 110 lancements de mesure.
 
-Le son qui crépite quand beaucoup de sons partent d'un coup n'est pas réglé : deux corrections proposées à larp ont été essayées et l'ont empiré (voir les notes).
+Le son qui crépite quand beaucoup de sons partent d'un coup n'est pas complètement réglé.
 
 ---
 
