@@ -199,6 +199,28 @@ Réglages du processeur, à 0.4 (série la plus bruitée, ±5 %) :
 
 Réglages conseillés à l'issue de la nuit : `GTX10_OMBRES=far`, `LARP_REFLEX=off`, `LARP_ONE_QUEUE=1` (meshemu « lite » au choix, neutre) ; en option, l'échelle 0.5 avec netteté 0.2 et textures, pour qui accepte une image plus douce.
 
+## Campagne du 11/12 (exe de la branche `essai-1112`, « balanced » 0.58)
+
+25 lancements de 9 h 36 à 11 h 57, même méthode et même vue que la nuit. Exe de la branche [`essai-1112`](../../../tree/essai-1112) (ses interrupteurs coupés sauf mention). Référence = le pack seul ; « conseillés » = `GTX10_OMBRES=far` + `LARP_REFLEX=off` + `LARP_ONE_QUEUE=1` + `MESHEMU_CORNER_SET=lite` + `LARP_AUDIO_LOCK=1`.
+
+- Références : 19,6 / 19,4 / 19,2 / 20,2 img/s. Conseillés : 22,1 / 21,0 / 21,5 / 21,9 (moyenne 21,6, **+10 %**). Écart d'un essai à l'autre : ± 0,5 img/s.
+
+| Essai (avec les conseillés) | img/s | Image (captures) | Verdict |
+|---|---|---|---|
+| sortie 1280x720 au lieu de 1920x1080 | 24,2 (+12 %) | nettement plus floue | écarté à l'œil, même en rendu natif à 720p |
+| ombres lointaines une image sur 3 (`LARP_SHADOW_FAR_EVERY=3`), les 4 cascades | 22,0 | correcte à l'arrêt | aussi rapide que `far` en gardant les ombres au loin, mais **elles clignotent dès que la caméra bouge** (voir la branche) |
+| ombres lointaines une image sur 2 | 20,8 | — | moins bien |
+| `LARP_HOST_FLOAT=1` + `LARP_SHADER_F16_RNE=1` + `LARP_SHADER_F16_RTZ=1` | 21,7 | **voitures noires et creuses** | écarté |
+| meshemu « lite-ps » (`MESHEMU_CORNER_SET=lite-ps`) | 20,7 | — | rien |
+| `meshemu\corner-max-groups.txt` = 64 | 21,2 | — | rien |
+| `GTX10_OMBRES=keep=3` | 21,2 | — | rien |
+| `global_illumination_quality = low` | 21,9 | — | rien |
+| `LARP_TEXTURE_DETAIL=1` | 21,7 | — | rien |
+| une des 4 passes compute les plus lourdes coupée (`skip=`) | 20,6 à 23,1 | la plus chère (`8bbcbda6008eaa37`, +7 %) laisse des rectangles noirs et des arbres manquants | rien de gratuit |
+
+- **Plantages : aucun** sur les 25 lancements, avec les cinq correctifs de stabilité de la branche.
+- **Temps de la carte** (`LARP_CARD_TIMES=300`, conseillés) : 53 à 59 ms de travail par image et seulement ~1,5 ms d'attente entre les listes : la carte ne chôme presque plus, elle est mal remplie (1 370 sortes de travaux, beaucoup de petits). Les plus lourds : 4 passes compute de 1,2 à 1,5 ms chacune, la carrosserie des voitures 1,6 ms, FSR 0,96 ms.
+
 ## larp 1.3.0 + patch GTX10 : portage (10/12)
 
 Branche `larp-1.3.0` : base stable, le patch GTX10 seul (aucune correction du son, pas de ligne de mesure du décodeur XMA).

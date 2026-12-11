@@ -698,6 +698,15 @@ static std::atomic<bool> g_corner{false};                   // meshemu\corner.tx
 static std::atomic<bool> g_syncBuild{false};                // meshemu\sync-build.txt (see CornerReady)
 static std::atomic<bool> g_cornerNoDirect{false};           // meshemu\corner-nodirect.txt: direct dispatches the v10 way
 static std::atomic<int> g_cornerSync{0};                    // meshemu\corner-sync.txt: a wait before corner draws (test)
+// meshemu\corner-set.txt (a name) or MESHEMU_CORNER_SET: a set of lighter corner vertex shaders, made by
+// `meshemu-conv lite` in cache\<name>\. A pair's shader is taken from the set if the set has it, and from
+// cache\ as before otherwise (the set's converter leaves out what it could not show equal to the plain one).
+// Written once, before any pipeline is made.
+static std::wstring g_cornerSet;
+// meshemu\corner-max-groups.txt (a number, test): a direct dispatch of more groups than that is drawn the
+// v10 way, compute pass and indexed draw, where a vertex shared by several triangles is computed once; the
+// corner draw computes it once per triangle corner but needs no pass. 0: every direct dispatch as corners.
+static std::atomic<UINT> g_cornerMaxGroups{0};
 // meshemu\skip-slow.txt: draws of pipelines whose mesh shader only converts to the slow path (the whole
 // group in a compute pass, vertices through scratch) are dropped; VS-mode conversions still draw.
 static std::atomic<bool> g_skipSlow{false};
@@ -744,7 +753,35 @@ static void LoadSkipList() {
         Log("mesh batching: ON (batch.txt): emulated mesh draws share one barrier per batch (%llu MB arena, "
             "up to %u draws)", (unsigned long long)(g_batchArena >> 20), g_batchMax);
     }
+    // Before g_corner: nothing asks for a corner pipeline until that is set.
+    {
+        char name[64] = "";
+        DWORD n = GetEnvironmentVariableA("MESHEMU_CORNER_SET", name, sizeof name);
+        if (n >= sizeof name) name[0] = 0;
+        if (!n) {
+            if (FILE* f = _wfopen((g_dir + L"corner-set.txt").c_str(), L"rb")) {
+                if (fscanf(f, "%63s", name) != 1) name[0] = 0;
+                fclose(f);
+            }
+        }
+        bool ok = name[0] != 0 && strcmp(name, "none") != 0 && strcmp(name, "0") != 0;
+        for (const char* c = name; *c; c++) ok = ok && (isalnum((unsigned char)*c) || *c == '-' || *c == '_');
+        if (ok) {
+            g_cornerSet = Widen(name);
+            bool there = GetFileAttributesW((g_dir + L"cache\\" + g_cornerSet + L"\\set.txt").c_str()) != INVALID_FILE_ATTRIBUTES;
+            Log("corner shaders: set \"%s\" (cache\\%s\\, corner-set.txt or MESHEMU_CORNER_SET)%s; pairs it does not "
+                "have keep the plain shader", name, name, there ? "" : ": NO set.txt THERE, every pair stays plain");
+        }
+    }
     g_corner = GetFileAttributesW((g_dir + L"corner.txt").c_str()) != INVALID_FILE_ATTRIBUTES;
+    if (FILE* f = _wfopen((g_dir + L"corner-max-groups.txt").c_str(), L"rb")) {
+        unsigned v = 0;
+        if (fscanf(f, "%u", &v) != 1) v = 0;
+        fclose(f);
+        g_cornerMaxGroups = v;
+        if (v)
+            Log("corner draws: direct dispatches of more than %u groups go the compute way (corner-max-groups.txt)", v);
+    }
     g_cornerNoDirect = GetFileAttributesW((g_dir + L"corner-nodirect.txt").c_str()) != INVALID_FILE_ATTRIBUTES;
     g_syncBuild = GetFileAttributesW((g_dir + L"sync-build.txt").c_str()) != INVALID_FILE_ATTRIBUTES;
     if (g_syncBuild) Log("late pipeline builds on the drawing thread (sync-build.txt)");
@@ -1289,7 +1326,7 @@ static void BiasStream(std::vector<char>& buf, int bias) {
     buf.insert(buf.end(), (const char*)&r, (const char*)&r + sizeof(r));
 }
 
-static std::atomic<uint64_t> g_cornerBuilt{0}, g_cornerRefused{0};
+static std::atomic<uint64_t> g_cornerBuilt{0}, g_cornerRefused{0}, g_cornerFromSet{0};
 static std::atomic<ID3D12Device2*> g_cornerDev{nullptr};  // the device mesh pipelines are made on (kept)
 static bool BuildCorner(EmuPso* e, ID3D12Device2* dev) {
     if (!g_cornerDev.load(std::memory_order_relaxed)) {
@@ -1301,45 +1338,61 @@ static bool BuildCorner(EmuPso* e, ID3D12Device2* dev) {
         e->cornerNo = true;
         return false;
     }
-    std::wstring pair = g_dir + L"cache\\" + Widen(e->ms + "_" + e->ps);
+    std::wstring name = Widen(e->ms + "_" + e->ps), pair = g_dir + L"cache\\" + name;
     std::vector<char> vsBytes, metaBytes;
-    if (!ReadFileBytes(pair + L".meta11", metaBytes) || !ReadFileBytes(pair + L".cv11.dxil", vsBytes)) {
-        if (GetFileAttributesW((pair + L".cv11.no").c_str()) != INVALID_FILE_ATTRIBUTES) e->cornerNo = true;
-        return false;
+    // The set's shader first (g_cornerSet), the plain one if the set has none or the driver refuses the set's.
+    for (int plain = g_cornerSet.empty() ? 1 : 0; plain < 2; plain++) {
+        std::wstring from = plain ? pair : g_dir + L"cache\\" + g_cornerSet + L"\\" + name;
+        metaBytes.clear();
+        vsBytes.clear();
+        if (!ReadFileBytes(from + L".meta11", metaBytes) || !ReadFileBytes(from + L".cv11.dxil", vsBytes)) {
+            if (!plain) continue;
+            if (GetFileAttributesW((pair + L".cv11.no").c_str()) != INVALID_FILE_ATTRIBUTES) e->cornerNo = true;
+            return false;
+        }
+        metaBytes.push_back(0);
+        unsigned verts = 0, threads = 0, prims = 0;
+        if (sscanf(metaBytes.data(), "%u %u %u", &verts, &threads, &prims) != 3 || !verts || verts % 3) {
+            if (!plain) continue;
+            e->cornerNo = true;
+            return false;
+        }
+        StreamBuilder b;
+        b.raw(e->baseStream.data(), e->baseStream.size());
+        // The main view's depth-only pipelines are pushed back (g_cornerPrepassBias).
+        if (int bias = PrepassBias(e)) BiasStream(b.buf, -bias);
+        if (!e->psBytes.empty())
+            b.add(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PS, D3D12_SHADER_BYTECODE{e->psBytes.data(), e->psBytes.size()});
+        b.add(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_VS, D3D12_SHADER_BYTECODE{vsBytes.data(), vsBytes.size()});
+        b.add(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PRIMITIVE_TOPOLOGY, D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE);
+        auto nd = b.desc();
+        ID3D12PipelineState* pso = nullptr;
+        HRESULT hr = ORIG(t_devCreatePipelineState, dev, HRESULT(STDMETHODCALLTYPE*)(ID3D12Device2*, const D3D12_PIPELINE_STATE_STREAM_DESC*,
+                                                                           REFIID, void**))(dev, &nd, IID_PPV_ARGS(&pso));
+        if (FAILED(hr)) {
+            if (!plain) {
+                LOG_N(100, "corner pipeline for ms=%s ps=%s with the set's shader failed %08x: the plain one", e->ms.c_str(),
+                      e->ps.c_str(), hr);
+                continue;
+            }
+            e->cornerNo = true;
+            g_cornerRefused.fetch_add(1);
+            LOG_N(100, "corner pipeline for ms=%s ps=%s failed %08x: its draws stay on the compute path", e->ms.c_str(),
+                  e->ps.c_str(), hr);
+            return false;
+        }
+        e->corner = pso;
+        e->cornerVerts = verts;
+        e->cornerReady.store(true, std::memory_order_release);
+        if (!plain) g_cornerFromSet.fetch_add(1, std::memory_order_relaxed);
+        uint64_t n = g_cornerBuilt.fetch_add(1) + 1;
+        if (n <= 5 || (n & 0x3ff) == 0)
+            Log("corner pipelines: %llu built, %llu of them with the set's shader (last ms=%s ps=%s, %u vertices a "
+                "group), %llu refused by the driver", (unsigned long long)n, (unsigned long long)g_cornerFromSet.load(),
+                e->ms.c_str(), e->ps.c_str(), verts, (unsigned long long)g_cornerRefused.load());
+        return true;
     }
-    metaBytes.push_back(0);
-    unsigned verts = 0, threads = 0, prims = 0;
-    if (sscanf(metaBytes.data(), "%u %u %u", &verts, &threads, &prims) != 3 || !verts || verts % 3) {
-        e->cornerNo = true;
-        return false;
-    }
-    StreamBuilder b;
-    b.raw(e->baseStream.data(), e->baseStream.size());
-    // The main view's depth-only pipelines are pushed back (g_cornerPrepassBias).
-    if (int bias = PrepassBias(e)) BiasStream(b.buf, -bias);
-    if (!e->psBytes.empty())
-        b.add(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PS, D3D12_SHADER_BYTECODE{e->psBytes.data(), e->psBytes.size()});
-    b.add(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_VS, D3D12_SHADER_BYTECODE{vsBytes.data(), vsBytes.size()});
-    b.add(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PRIMITIVE_TOPOLOGY, D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE);
-    auto nd = b.desc();
-    ID3D12PipelineState* pso = nullptr;
-    HRESULT hr = ORIG(t_devCreatePipelineState, dev, HRESULT(STDMETHODCALLTYPE*)(ID3D12Device2*, const D3D12_PIPELINE_STATE_STREAM_DESC*,
-                                                                       REFIID, void**))(dev, &nd, IID_PPV_ARGS(&pso));
-    if (FAILED(hr)) {
-        e->cornerNo = true;
-        g_cornerRefused.fetch_add(1);
-        LOG_N(100, "corner pipeline for ms=%s ps=%s failed %08x: its draws stay on the compute path", e->ms.c_str(),
-              e->ps.c_str(), hr);
-        return false;
-    }
-    e->corner = pso;
-    e->cornerVerts = verts;
-    e->cornerReady.store(true, std::memory_order_release);
-    uint64_t n = g_cornerBuilt.fetch_add(1) + 1;
-    if (n <= 5 || (n & 0x3ff) == 0)
-        Log("corner pipelines: %llu built (last ms=%s ps=%s, %u vertices a group), %llu refused by the driver",
-            (unsigned long long)n, e->ms.c_str(), e->ps.c_str(), verts, (unsigned long long)g_cornerRefused.load());
-    return true;
+    return false;
 }
 
 // Late builds: a pipeline whose conversion was not there when it was created is built once the background
@@ -1851,6 +1904,7 @@ struct RootArg {
 struct BindState {
     ID3D12RootSignature* rs = nullptr;
     std::vector<RootArg> args;
+    UINT sets = 0;  // root argument calls so far (never reset: only compared with an earlier value)
     void reset(ID3D12RootSignature* r) {
         rs = r;
         args.clear();
@@ -1872,6 +1926,12 @@ struct ClState {
     ID3D12PipelineState* cornerBound = nullptr;
     // The list's topology is a triangle list for corner draws while topo, the game's, is another.
     bool cornerTopo = false;
+    // The last indirect corner draw (counters only, see CornerCount): its pipeline, its arguments' buffer, where
+    // the record after its own would be, and the graphics root argument calls there had been.
+    ID3D12PipelineState* runPso = nullptr;
+    ID3D12Resource* runArgs = nullptr;
+    UINT64 runNext = 0;
+    UINT runSets = 0;
     // pso's emulation, looked up at its first use (emuKnown).
     struct EmuPso* emu = nullptr;
     bool emuKnown = false;
@@ -2028,6 +2088,7 @@ static void STDMETHODCALLTYPE Hk_ClSetGraphicsRootSignature(List* self, ID3D12Ro
 #define ROOT_SETTER(Name, slot, isGfx, Params, Record, Call)                                       \
     static void STDMETHODCALLTYPE Name Params {                                                    \
         BindState& bs = isGfx ? Cl(self)->gfx : Cl(self)->cmp;                                     \
+        bs.sets++;                                                                                 \
         Record;                                                                                    \
         ((decltype(&Name))OrigFor(t_clSetRoot[slot - 31], self))Call;                              \
     }
@@ -2263,6 +2324,13 @@ static void RestoreAfterEmu(List* self, ClState* s) {
 // --- Corner draws (ABI v11, meshemu\corner.txt) -----------------------------------------------------
 
 static std::atomic<uint64_t> g_cornerDirect{0}, g_cornerIndirect{0}, g_cornerSkipped{0};
+// What each corner draw costs besides its vertices (written with the draw counts, CornerCount): pipelines put
+// in place (a draw whose pipeline is already there adds none), the groups of the direct draws (those of the
+// indirect ones are only on the card), and indirect draws that differ from the one before only by their
+// record: same pipeline still in place, no root argument call since, the next record of the same buffer.
+static std::atomic<uint64_t> g_cornerBinds{0}, g_cornerDirectGroups{0}, g_cornerSameState{0}, g_cornerNextRecord{0};
+// The direct draws by size: up to 4 groups, 5 to 16, 17 to 64, more; and the groups of each class.
+static std::atomic<uint64_t> g_cornerBySize[4], g_cornerGroupsBySize[4];
 
 static EmuPso* CurEmu(ClState* s) {
     if (!s->emuKnown) {
@@ -2282,6 +2350,7 @@ static bool CornerBind(List* self, ClState* s, EmuPso* e) {
     if (s->cornerBound != e->corner) {
         SetPso(self, e->corner);
         s->cornerBound = e->corner;
+        g_cornerBinds.fetch_add(1, std::memory_order_relaxed);
     }
     if (s->topo != D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST && !s->cornerTopo) {
         CL_ORIG(t_clIASetPrimitiveTopology, Hk_ClIASetPrimitiveTopology)(self, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -2297,6 +2366,16 @@ static void CornerCount(std::atomic<uint64_t>& which) {
             (unsigned long long)g_cornerDirect.load(), (unsigned long long)g_cornerIndirect.load(),
             (unsigned long long)g_cornerSkipped.load(), (unsigned long long)g_lateCorner.load(),
             (unsigned long long)g_lateEmu.load());
+        Log("corner draws, per draw: %llu pipelines put in place; %llu groups in the direct draws; of the indirect "
+            "ones, %llu with the pipeline and root arguments of the one before, %llu of those on the next record",
+            (unsigned long long)g_cornerBinds.load(), (unsigned long long)g_cornerDirectGroups.load(),
+            (unsigned long long)g_cornerSameState.load(), (unsigned long long)g_cornerNextRecord.load());
+        Log("corner draws, direct ones by size (draws/groups): up to 4 groups %llu/%llu, 5-16 %llu/%llu, 17-64 "
+            "%llu/%llu, more %llu/%llu",
+            (unsigned long long)g_cornerBySize[0].load(), (unsigned long long)g_cornerGroupsBySize[0].load(),
+            (unsigned long long)g_cornerBySize[1].load(), (unsigned long long)g_cornerGroupsBySize[1].load(),
+            (unsigned long long)g_cornerBySize[2].load(), (unsigned long long)g_cornerGroupsBySize[2].load(),
+            (unsigned long long)g_cornerBySize[3].load(), (unsigned long long)g_cornerGroupsBySize[3].load());
         ULONGLONG now = GetTickCount64(), next = g_clsNextLog.load(std::memory_order_relaxed);
         if (now >= next && g_clsNextLog.compare_exchange_strong(next, now + 30000)) ClsLog();
     }
@@ -3056,8 +3135,9 @@ static void STDMETHODCALLTYPE Hk_ClDispatchMesh(List* self, UINT x, UINT y, UINT
     if (s->skip) { g_gp.skipped++; return; }
     if (ShadowSkip(s)) return;
     EmuPso* e = CurEmu(s);
-    if (e && y == 1 && z == 1 && !g_cornerNoDirect.load(std::memory_order_relaxed) && !CornerFiltered(e, false) &&
-        CornerReady(e)) {
+    UINT most = g_cornerMaxGroups.load(std::memory_order_relaxed);
+    if (e && y == 1 && z == 1 && !g_cornerNoDirect.load(std::memory_order_relaxed) && (!most || x <= most) &&
+        !CornerFiltered(e, false) && CornerReady(e)) {
         // One step: three vertices a primitive slot, one instance a group (the game's dispatches are x only).
         if (!x) return;
         FlushIfPending(self, 59);
@@ -3066,6 +3146,11 @@ static void STDMETHODCALLTYPE Hk_ClDispatchMesh(List* self, UINT x, UINT y, UINT
             return;
         }
         CornerCount(g_cornerDirect);
+        g_cornerDirectGroups.fetch_add(x, std::memory_order_relaxed);
+        int size = x <= 4 ? 0 : x <= 16 ? 1 : x <= 64 ? 2 : 3;
+        g_cornerBySize[size].fetch_add(1, std::memory_order_relaxed);
+        g_cornerGroupsBySize[size].fetch_add(x, std::memory_order_relaxed);
+        s->runPso = nullptr;
         ClsCount(e, 0);
         using DrawFn = void(STDMETHODCALLTYPE*)(List*, UINT, UINT, UINT, UINT);
         UINT gp = GpBegin(self, s, s->label, kGpMesh);
@@ -3215,10 +3300,19 @@ static void STDMETHODCALLTYPE Hk_ClExecuteIndirect(List* self, ID3D12CommandSign
             if (EmuPso* e = CurEmu(s)) {
                 // A draw signature with a mesh pipeline bound is the emulator's corner draw (Meshemu_Corner): its
                 // records are {vertices, groups, 0, 0}. Nothing else draws with a mesh pipeline.
+                ID3D12PipelineState* before = s->cornerBound;
                 if (!CornerReady(e) || !CornerBind(self, s, e)) {
                     g_cornerSkipped.fetch_add(1, std::memory_order_relaxed);
                     return;
                 }
+                if (before == e->corner && s->runPso == e->corner && s->runSets == s->gfx.sets) {
+                    g_cornerSameState.fetch_add(1, std::memory_order_relaxed);
+                    if (s->runArgs == args && s->runNext == argsOff) g_cornerNextRecord.fetch_add(1, std::memory_order_relaxed);
+                }
+                s->runPso = e->corner;
+                s->runArgs = args;
+                s->runNext = argsOff + 16 * (UINT64)maxCount;
+                s->runSets = s->gfx.sets;
                 CornerCount(g_cornerIndirect);
                 ClsCount(e, 1);
                 if (g_cornerSync.load(std::memory_order_relaxed) >= 1) {

@@ -1,4 +1,4 @@
-param([string]$Cible = "$PSScriptRoot\..\target-meshemu", [string]$Paquet = "$PSScriptRoot\..\paquet\bin", [switch]$SansAvx2)
+param([string]$Cible = "$PSScriptRoot\..\target-meshemu", [string]$Paquet = "$PSScriptRoot\..\paquet\bin", [switch]$SansAvx2, [string]$EntetesD3D = '')
 # Compile le patch mesh shaders depuis meshemu\ : d3d12.dll (proxy, C++) et meshemu-conv.exe (Rust).
 # Prerequis : Visual Studio Build Tools (C++ x64, ml64), Windows SDK (dxc.exe), Rust.
 # d3d12.dll : /O2 /GL /arch:AVX2 + LTCG (comme le pack) ; -SansAvx2 pour un vieux processeur. PDB nomme sans chemin.
@@ -19,7 +19,10 @@ try {
   $hex = ([IO.File]::ReadAllBytes("$out\nullvs.dxil") | ForEach-Object { '0x{0:x2}' -f $_ }) -join ','
   [IO.File]::WriteAllText("$out\nullvs.h", "#pragma once`nstatic const unsigned char kNullVs[] = {$hex};`n")
   $arch = if ($SansAvx2) { '' } else { '/arch:AVX2' }
-  $cmd = "ml64 /nologo /c /Fo exports.obj exports.asm && ml64 /nologo /c /Fo genhooks.obj genhooks.asm && cl /nologo /LD /O2 /Oi /GL /Gy /Gw $arch /DNDEBUG /Zi /EHsc /std:c++17 /W3 /D_CRT_SECURE_NO_WARNINGS /d1trimfile:`"$out\\`" proxy.cpp exports.obj genhooks.obj /Fe:d3d12.dll /link /DEF:d3d12.def /DEBUG /PDBALTPATH:%%_PDB%% /OPT:REF /OPT:ICF /LTCG"
+  # Un Windows SDK d'avant 10.0.22621 n'a pas les descriptions de pipeline que proxy.cpp utilise
+  # (D3D12_RASTERIZER_DESC1...) : -EntetesD3D <dossier> prend d3d12.h dans une copie de microsoft/DirectX-Headers.
+  $inc = if ($EntetesD3D) { "/I `"$EntetesD3D\include\directx`" /I `"$EntetesD3D\include`"" } else { '' }
+  $cmd = "ml64 /nologo /c /Fo exports.obj exports.asm && ml64 /nologo /c /Fo genhooks.obj genhooks.asm && cl /nologo /LD /O2 /Oi /GL /Gy /Gw $arch /DNDEBUG /Zi /EHsc /std:c++17 /W3 /D_CRT_SECURE_NO_WARNINGS $inc /d1trimfile:`"$out\\`" proxy.cpp exports.obj genhooks.obj /Fe:d3d12.dll /link /DEF:d3d12.def /DEBUG /PDBALTPATH:%%_PDB%% /OPT:REF /OPT:ICF /LTCG"
   $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
   [IO.File]::WriteAllText("$out\b.cmd", "@echo off`r`ncall `"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul`r`ncd /d `"%~dp0`"`r`n$cmd`r`n")
   & cmd /c "`"$out\b.cmd`"" 2>&1 | Where-Object { $_ -match ' error |d3d12\.dll' } | Select-Object -First 20

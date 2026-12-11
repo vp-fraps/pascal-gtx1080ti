@@ -12,9 +12,14 @@
 //!       per-pair fallback gets <ms>.blocked (the reason) and is left to `convert` once the game uses it.
 //!       --lower16 also writes <out>/lower16/<id>.dxil for every other shader that needs native 16-bit
 //!       ops. <out>/stamp.txt (pak size and time, converter build) skips the whole scan when unchanged.
+//!   meshemu-conv lite <dump dir> <cache dir> [--set <name>] [--lite <list>] [--out <dir>] [--jobs N] [--limit N]
+//!       a set of lighter corner vertex shaders (lite.rs) in <cache>/<name> (or <dir>/<name>), beside the
+//!       plain ones, which stay as they are: the proxy takes a pair's from the set named in
+//!       meshemu\corner-set.txt when the set has it, and the plain one otherwise.
 
 mod dxc;
 mod ir;
+mod lite;
 mod pak;
 
 use dxc::Dxc;
@@ -319,6 +324,251 @@ fn corner_main(dump: &Path, cache: &Path, out: &Path, jobs: usize, limit: usize)
     Ok(())
 }
 
+// ------------------------------------------------------------------------------------------------
+// lite: a set of lighter corner vertex shaders beside the plain ones
+// ------------------------------------------------------------------------------------------------
+
+fn fnv(data: &[u8]) -> u64 {
+    data.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x0000_0100_0000_01b3))
+}
+
+#[derive(Default)]
+struct LiteTotals {
+    /// Pairs: with a lighter shader made for them, with one made for another pair of the same mesh shader,
+    /// refused (the plain one stays), without a plain conversion to lighten, done by an earlier run.
+    made: AtomicUsize,
+    same: AtomicUsize,
+    refused: AtomicUsize,
+    no_plain: AtomicUsize,
+    done: AtomicUsize,
+    /// Refusals by cause: the validator, the comparison with the plain shader, anything else.
+    invalid: AtomicUsize,
+    differs: AtomicUsize,
+    /// Over the shaders made: instructions and loads of the mesh shader's body, of each copy, taken from
+    /// the first copy; output components stored as zero; corners compared, and those of a drawn triangle;
+    /// shaders none of whose compared corners was drawn.
+    counts: [AtomicUsize; 9],
+    corners: AtomicUsize,
+    drawn: AtomicUsize,
+    undrawn: AtomicUsize,
+    /// What the compared corners ran (lite::Checked::ran), not drawn then drawn.
+    ran: [AtomicUsize; 8],
+}
+
+/// What one mesh shader's pairs get: (pixel shader, line for the log).
+fn lite_ms(dxc: &Dxc, dump: &Path, cache: &Path, set: &Path, lite: &lite::Lite, ms: &str, pss: &[String], tot: &LiteTotals) -> ir::R<Vec<String>> {
+    let rev = format!("rev {CORNER_REV} lite {}", lite::LITE_REV);
+    let plain_rev = format!("rev {CORNER_REV}");
+    let mut lines = vec![];
+    let mut ms_ll: Option<String> = None;
+    // (which outputs are read, the plain shader) -> the lighter one, or why there is none.
+    let mut memo: Vec<((String, u64), Result<(Vec<u8>, String), String>)> = vec![];
+    for ps in pss {
+        let pair = format!("{ms}_{ps}");
+        let cv = set.join(format!("{pair}.cv11.dxil"));
+        let no = set.join(format!("{pair}.cv11.no"));
+        let meta11 = set.join(format!("{pair}.meta11"));
+        let current = |p: &Path, rev: &str| fs::read_to_string(p).is_ok_and(|t| t.trim_end().ends_with(rev) || t.starts_with(rev));
+        if (cv.exists() && current(&meta11, &rev)) || current(&no, &rev) {
+            tot.done.fetch_add(1, Ordering::Relaxed);
+            continue;
+        }
+        let plain_meta = fs::read_to_string(cache.join(format!("{pair}.meta11"))).unwrap_or_default();
+        let plain = fs::read(cache.join(format!("{pair}.cv11.dxil"))).unwrap_or_default();
+        if plain.is_empty() || !plain_meta.trim_end().ends_with(&plain_rev) {
+            tot.no_plain.fetch_add(1, Ordering::Relaxed);
+            continue;
+        }
+        let _ = fs::remove_file(&meta11);
+        let _ = fs::remove_file(&no);
+        if ms_ll.is_none() {
+            let ll = ir::lower_native16(&disassemble(dxc, &read(&dump.join(format!("{ms}.ms.dxil")))?)?)?;
+            ms_ll = Some(if env_set("MESHEMU_EXACT") { ir::unfuse_mad(&ll) } else { ll });
+        }
+        let ms_ll = ms_ll.as_deref().unwrap();
+        let attempt = |memo: &Vec<((String, u64), Result<(Vec<u8>, String), String>)>|
+                       -> ir::R<((String, u64), Result<(Vec<u8>, String), String>, bool)> {
+            // Which outputs this pair reads.
+            let keep = if ps == "none" {
+                if lite.depth { ir::corner_keep(ms_ll, None) } else { None }
+            } else if lite.ps {
+                let ps_ll = ir::remove_barycentrics(&disassemble(dxc, &read(&dump.join(format!("{ps}.ps.dxil")))?)?)?;
+                ir::corner_keep(ms_ll, Some(&ps_ll))
+            } else {
+                None
+            };
+            let mut key: Vec<(i64, i64)> = keep.as_ref().map_or(vec![], |k| k.iter().copied().collect());
+            key.sort_unstable();
+            let key = (if keep.is_some() { format!("{key:?}") } else { "all".into() }, fnv(&plain) ^ plain.len() as u64);
+            if let Some((_, r)) = memo.iter().find(|(k, _)| *k == key) {
+                return Ok((key, r.clone(), true));
+            }
+            let make = || -> ir::R<(Vec<u8>, String)> {
+                let (ll, meta, n) = ir::convert_ms_to_corner_vs_lite(ms_ll, lite, keep.as_ref())?;
+                if env_set("MESHEMU_CORNER_LL") {
+                    write(&set.join(format!("{pair}.cv11.ll")), &ll)?;
+                }
+                let want = format!("{} {} {} ", meta.verts, meta.threads, meta.max_prims);
+                if !plain_meta.starts_with(&want) {
+                    return Err(ConvertError(format!("its draw ({}) is not the plain one's ({})", want.trim(), plain_meta.trim())));
+                }
+                let vs = match assemble(dxc, &ll) {
+                    Ok(vs) => vs,
+                    Err(e) => {
+                        let _ = write(&set.join(format!("{pair}.cv11.bad.ll")), &ll);
+                        return Err(e);
+                    }
+                };
+                // Both as the validator left them: what the game runs now against what it would run.
+                let (plain_ll, lite_ll) = (disassemble(dxc, &plain)?, disassemble(dxc, &vs)?);
+                let zeroed: std::collections::HashSet<(i64, i64)> = match &keep {
+                    Some(k) => ir::corner_outputs(ms_ll).into_iter().filter(|c| !k.contains(c)).collect(),
+                    None => Default::default(),
+                };
+                let checked = match lite::check(&plain_ll, &lite_ll, &zeroed, (meta.verts / 3) as u32) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        let _ = write(&set.join(format!("{pair}.cv11.bad.ll")), &ll);
+                        return Err(e);
+                    }
+                };
+                for (k, v) in [n.body.0, n.body.1, n.first.0, n.first.1, n.second.0, n.second.1, n.shared.0, n.shared.1, n.zeroed].into_iter().enumerate() {
+                    tot.counts[k].fetch_add(v, Ordering::Relaxed);
+                }
+                tot.corners.fetch_add(checked.corners, Ordering::Relaxed);
+                tot.drawn.fetch_add(checked.drawn, Ordering::Relaxed);
+                if checked.drawn == 0 {
+                    tot.undrawn.fetch_add(1, Ordering::Relaxed);
+                }
+                for (k, n) in checked.ran.iter().flatten().enumerate() {
+                    tot.ran[k].fetch_add(*n, Ordering::Relaxed);
+                }
+                Ok((vs, format!("body {}/{} first {}/{} second {}/{} shared {}/{} zeroed {} checked {}/{}", n.body.0, n.body.1,
+                                n.first.0, n.first.1, n.second.0, n.second.1, n.shared.0, n.shared.1, n.zeroed, checked.drawn, checked.corners)))
+            };
+            let r = guarded(make).map_err(|e| e.0);
+            Ok((key, r, false))
+        };
+        let (key, r, again) = attempt(&memo)?;
+        match &r {
+            Ok((vs, what)) => {
+                let tmp = with_ext(&cv, ".tmp");
+                write(&tmp, vs)?;
+                fs::rename(&tmp, &cv).map_err(err)?;
+                // Last: the proxy takes the set's shader once its meta is there.
+                let draw: Vec<&str> = plain_meta.split_whitespace().take(3).collect();
+                write(&meta11, format!("{} {rev}\n", draw.join(" ")))?;
+                if again { &tot.same } else { &tot.made }.fetch_add(1, Ordering::Relaxed);
+                lines.push(format!("  {pair}: lite{}, {what}", if again { " (as another pair's)" } else { "" }));
+            }
+            Err(why) => {
+                write(&no, format!("{rev}: {why}\n"))?;
+                tot.refused.fetch_add(1, Ordering::Relaxed);
+                if !again {
+                    if why.contains("validation failed") || why.contains("dxasm failed") {
+                        tot.invalid.fetch_add(1, Ordering::Relaxed);
+                    } else if why.starts_with("check: corner") {
+                        tot.differs.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                lines.push(format!("  {pair}: no lite ({})", vs_mode_why(&ConvertError(why.clone()))));
+            }
+        }
+        if !again {
+            memo.push((key, r));
+        }
+    }
+    Ok(lines)
+}
+
+/// `lite`: the set `name` of lighter corner vertex shaders, in <out>/<name>, for every dumped pair the
+/// cache holds a plain one of (the first `limit` mesh shaders), on `jobs` threads. The plain ones are only
+/// read. What a set is made with is written in its set.txt; a set made with something else is left alone.
+fn lite_main(dump: &Path, cache: &Path, out: &Path, name: &str, list: Option<&str>, jobs: usize, limit: usize) -> Result<(), String> {
+    let t0 = Instant::now();
+    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return Err(format!("set name '{name}': letters, digits, - and _ only"));
+    }
+    let lite = match list.map(str::to_string).or_else(|| std::env::var("MESHEMU_LITE").ok().filter(|v| !v.is_empty())) {
+        Some(l) => lite::Lite::parse(&l)?,
+        None => lite::Lite::DEFAULT,
+    };
+    let set = out.join(name);
+    fs::create_dir_all(&set).map_err(|e| e.to_string())?;
+    let stamp = format!("lite {}: {}{}", lite::LITE_REV, lite.list(), if env_set("MESHEMU_EXACT") { " exact" } else { "" });
+    match fs::read_to_string(set.join("set.txt")) {
+        Ok(t) if t.trim() == stamp => {}
+        Ok(t) => return Err(format!("the set {} was made with \"{}\", not \"{stamp}\": another name, or delete it first", set.display(), t.trim())),
+        Err(_) => fs::write(set.join("set.txt"), format!("{stamp}\n")).map_err(|e| e.to_string())?,
+    }
+    let mut pairs: Vec<String> = fs::read_dir(dump).map_err(|e| format!("{}: {e}", dump.display()))?
+        .filter_map(|e| e.ok()?.file_name().to_str()?.strip_suffix(".pair").map(String::from))
+        .filter(|p| p.split('_').count() == 2)
+        .collect();
+    pairs.sort();
+    // One job a mesh shader: its pairs mostly share one lighter shader.
+    let mut groups: Vec<(String, Vec<String>)> = vec![];
+    for p in &pairs {
+        let (ms, ps) = p.split_once('_').unwrap();
+        match groups.last_mut() {
+            Some((m, pss)) if m == ms => pss.push(ps.to_string()),
+            _ => groups.push((ms.to_string(), vec![ps.to_string()])),
+        }
+    }
+    groups.truncate(limit);
+    let npairs: usize = groups.iter().map(|g| g.1.len()).sum();
+    let next = AtomicUsize::new(0);
+    let failed = AtomicUsize::new(0);
+    let tot = LiteTotals::default();
+    let load_err = Mutex::new(None);
+    std::thread::scope(|s| {
+        for _ in 0..jobs.max(1).min(groups.len().max(1)) {
+            s.spawn(|| {
+                let dxc = match Dxc::load(&exe_dir()) {
+                    Ok(d) => d,
+                    Err(e) => {
+                        *load_err.lock().unwrap() = Some(e);
+                        return;
+                    }
+                };
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some((ms, pss)) = groups.get(i) else { return };
+                    match guarded(|| lite_ms(&dxc, dump, cache, &set, &lite, ms, pss, &tot)) {
+                        Ok(lines) => {
+                            if !lines.is_empty() {
+                                println!("{}", lines.join("\n"));
+                            }
+                        }
+                        Err(e) => {
+                            failed.fetch_add(1, Ordering::Relaxed);
+                            println!("FAIL lite {ms}: {e}");
+                        }
+                    }
+                }
+            });
+        }
+    });
+    if let Some(e) = load_err.lock().unwrap().take() {
+        return Err(e);
+    }
+    let g = |a: &AtomicUsize| a.load(Ordering::Relaxed);
+    let c: Vec<usize> = tot.counts.iter().map(g).collect();
+    println!("lite {} ({}): {} pairs of {} mesh shaders in {:.1} s", name, lite.list(), npairs, groups.len(), t0.elapsed().as_secs_f64());
+    println!("  pairs: {} made, {} as another pair's, {} refused (plain stays), {} without a plain corner VS, {} done before, {} mesh shaders failed",
+             g(&tot.made), g(&tot.same), g(&tot.refused), g(&tot.no_plain), g(&tot.done), g(&failed));
+    println!("  refusals of shaders made: {} by the validator, {} by the comparison with the plain shader", g(&tot.invalid), g(&tot.differs));
+    println!("  shaders made, instructions/loads: body {}/{}, first copy {}/{}, second copy {}/{} with {}/{} more taken from the first; {} output components stored as zero",
+             c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8]);
+    println!("  compared with the plain shaders: {} corners, {} of drawn triangles; {} shaders with none drawn", g(&tot.corners), g(&tot.drawn), g(&tot.undrawn));
+    let r: Vec<usize> = tot.ran.iter().map(g).collect();
+    let per = |n: usize, d: usize| if d == 0 { 0.0 } else { n as f64 / d as f64 };
+    let (dead, live) = (g(&tot.corners) - g(&tot.drawn), g(&tot.drawn));
+    println!("  ran per corner as written, instructions/loads: not drawn {:.0}/{:.1} plain, {:.0}/{:.1} lite; drawn {:.0}/{:.1} plain, {:.0}/{:.1} lite",
+             per(r[0], dead), per(r[1], dead), per(r[2], dead), per(r[3], dead), per(r[4], live), per(r[5], live), per(r[6], live), per(r[7], live));
+    Ok(())
+}
+
 /// `all`: every dumped pair converted into `out` (a new cache directory) on `jobs` threads, the v10
 /// conversion and then the corner one beside it. For making a whole cache again, with other settings
 /// (MESHEMU_EXACT), while the one in use stays as it is.
@@ -612,7 +862,8 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let usage = "usage: meshemu-conv [convert] <dump> <cache> | --lower16 <in> <out> | --opt <in> <out> | \
                  precache <game dir> <out dir> [--lower16] [--jobs N] | corner <dump> <cache> [--out <dir>] [--jobs N] [--limit N] | \
-                 all <dump> <new cache> [--jobs N] [--limit N]";
+                 all <dump> <new cache> [--jobs N] [--limit N] | \
+                 lite <dump> <cache> [--set <name>] [--lite <slice,share,depth,ps>] [--out <dir>] [--jobs N] [--limit N]";
     let r = match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         ["--opt", src, dst] => {
             let name = Path::new(src).file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
@@ -695,6 +946,22 @@ fn main() {
                 }
             }
             if bad { Err(usage.to_string()) } else { all_main(Path::new(dump), Path::new(out), jobs, limit) }
+        }
+        ["lite", dump, cache, rest @ ..] => {
+            let mut jobs = std::thread::available_parallelism().map_or(4, |n| n.get());
+            let (mut limit, mut name, mut list, mut out, mut bad) = (usize::MAX, "lite".to_string(), None, PathBuf::from(cache), false);
+            let mut it = rest.iter();
+            while let Some(a) = it.next() {
+                match (*a, it.next()) {
+                    ("--jobs", Some(n)) => jobs = n.parse().unwrap_or(jobs),
+                    ("--limit", Some(n)) => limit = n.parse().unwrap_or(limit),
+                    ("--set", Some(n)) => name = n.to_string(),
+                    ("--lite", Some(l)) => list = Some(*l),
+                    ("--out", Some(dir)) => out = PathBuf::from(dir),
+                    _ => bad = true,
+                }
+            }
+            if bad { Err(usage.to_string()) } else { lite_main(Path::new(dump), Path::new(cache), &out, &name, list, jobs, limit) }
         }
         ["convert", dump, cache] | [dump, cache] => convert_main(Path::new(dump), Path::new(cache)),
         _ => Err(usage.to_string()),

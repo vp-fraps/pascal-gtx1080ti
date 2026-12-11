@@ -82,12 +82,29 @@ set "LARP_PRELOAD_THREADS=2"
 set "LARP_PRELOAD_THREADS_MENU=%GTX10_THREADS_MENU%"
 rem Un pipeline mesh neuf ne fige plus l'image : l'objet apparait quelques images plus tard.
 set "LARP_ASYNC_MESH=20"
-rem Ombres lointaines du soleil (2 cascades sur 4) sans les objets mesh : +3 %% d'img/s, ombres plus courtes au loin.
-rem Coupe par defaut ; GTX10_OMBRES=far dans config-gtx10.cmd pour l'activer.
+rem Reglages mesures sur GTX 1080 Ti (campagnes du 10 au 11/12), allumes par defaut : ensemble +10 %% d'img/s.
+rem Ombres lointaines du soleil (2 cascades sur 4) sans les objets mesh : +6 a 8 %%, ombres plus courtes au loin.
+rem GTX10_OMBRES=off dans config-gtx10.cmd pour les garder (vide ou absent = far).
+if not defined GTX10_OMBRES set "GTX10_OMBRES=far"
+if /i "%GTX10_OMBRES%"=="off" set "GTX10_OMBRES="
 set "LARP_SKIP_SHADOW_MESH=%GTX10_OMBRES%"
 rem Ombres lointaines redessinees une image sur N seulement (2 ou 3), celles de l'image d'avant gardees entre deux.
 rem Coupe par defaut ; GTX10_OMBRES_RYTHME=2 dans config-gtx10.cmd ("3,keep=1" : a partir de la 2e cascade).
 set "LARP_SHADOW_FAR_EVERY=%GTX10_OMBRES_RYTHME%"
+rem Avec un rythme, le gel des ombres lointaines (7e version, valide en jeu le 11/12) suit l'atlas : sans lui elles clignotent.
+rem LARP_SHADOW_FAR_FREEZE=0 dans config-gtx10.cmd pour le couper. Le menu F10 > Ombres lointaines fait de meme, en direct.
+if defined GTX10_OMBRES_RYTHME if not defined LARP_SHADOW_FAR_FREEZE set "LARP_SHADOW_FAR_FREEZE=1"
+rem NVIDIA Reflex coupe : +5 %%. LARP_REFLEX=on dans config-gtx10.cmd pour le remettre.
+if not defined LARP_REFLEX set "LARP_REFLEX=off"
+rem Une seule file de commandes pour la carte : +4 a 5 %%. LARP_ONE_QUEUE=0 dans config-gtx10.cmd pour revenir.
+if not defined LARP_ONE_QUEUE set "LARP_ONE_QUEUE=1"
+rem Repris d'autres projets, allumes par defaut, sans cout mesure (etude du 11/12) ; 0 dans config-gtx10.cmd pour couper.
+rem Tas de textures vides gardes (contre les pertes de la carte en longue partie, p99 54,5 au lieu de 58,5 ms).
+if not defined LARP_KEEP_EMPTY_HEAPS set "LARP_KEEP_EMPTY_HEAPS=1"
+rem Memoire du son tenue en RAM (~250 Mo) : moins de crepitements en longue partie.
+if not defined LARP_AUDIO_LOCK set "LARP_AUDIO_LOCK=1"
+rem Barrieres autour des listes de tuiles de l'eclairage (larp PR #4576) : plus de tuiles noires sur les aretes.
+if not defined LARP_TILES_BARRIER set "LARP_TILES_BARRIER=1"
 if /i "%~1"=="precompile" set "LARP_PRELOAD=1"
 if /i "%~1"=="dred" set "LARP_D3D12_DRED=1"
 rem Lumiere indirecte de substitution (sans RT materiel, les interieurs seraient noirs). Reglages en direct dans
@@ -176,8 +193,8 @@ if errorlevel 2 ( set "MANETTE=1" ) else ( set "MANETTE=0" )
   echo set "GTX10_CARTE=GTX 10"
   echo rem Threads de compilation au premier lancement : 2 si celui-ci plante / 2 if the first start crashes.
   echo set "GTX10_THREADS_MENU=6"
-  echo rem Ombres lointaines du soleil sans les objets mesh, +3 %% d'img/s / far sun shadows without mesh objects, +3 %% fps: far
-  echo set "GTX10_OMBRES="
+  echo rem Ombres lointaines du soleil sans les objets mesh, +6 a 8 %% d'img/s ^(off pour les garder^) / far sun shadows without mesh objects, +6-8 %% fps ^(off to keep them^)
+  echo set "GTX10_OMBRES=far"
   echo rem Ombres lointaines redessinees une image sur N, celles d'avant gardees entre deux / far shadows redrawn one frame in N, the last ones kept between: 2 or 3
   echo set "GTX10_OMBRES_RYTHME="
 )

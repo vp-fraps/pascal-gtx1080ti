@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased (2026-12-10): lighter corner shaders, as a set beside the plain ones
+
+- **`meshemu-conv lite`**: a set of lighter corner vertex shaders in `cache\<name>\` (each copy of the
+  mesh shader's body cut down to what its result depends on, the meshlet header computed once, unread
+  outputs of depth-only pairs stored as zero; `--lite ps` also those a pixel shader never loads). Each one
+  is validated and compared with the plain shader on made-up data, bit for bit; one that differs is left
+  out. `meshemu\corner-set.txt` (a set's name) or `MESHEMU_CORNER_SET` makes the proxy use the set, pair by
+  pair, the plain shader otherwise. Without the file nothing changes. See docs/DESIGN.md.
+- `meshemu.log`: "corner draws, per draw" (pipelines put in place, groups of the direct draws, indirect
+  draws that differ from the one before only by their record).
+
 ## GTX10 pack v1.1 (2026-12-08): command lists with Agility SDK 1.620
 
 - **Fix: "a host command list did not close" with the Agility SDK 1.620.** That runtime gives every command
