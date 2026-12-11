@@ -1803,10 +1803,14 @@ struct Atlas {
     size: (u32, u32),
     cell: (u32, u32),
     cols: u32,
-    /// The frame [`Atlas::draws`] was decided for (`u64::MAX`: none yet).
-    frame: u64,
-    /// Whether the far cells are drawn in [`Atlas::frame`].
-    draws: bool,
+    /// The last frames [`Atlas::draws`] decided for, and whether their far
+    /// cells are drawn (`u64::MAX`: none), [`DECIDED`] of them, the next to
+    /// replace at `next`. More than one: with `LARP_DEFER_LISTS`, threads
+    /// of ours translate lists of two frames at once, and a single frame
+    /// kept was decided again, the other way, when the earlier frame's
+    /// lists came back (seen 11/12: far cascades half drawn).
+    decided: [(u64, bool); DECIDED],
+    next: usize,
     /// The last frame they were decided drawn in.
     drawn: Option<u64>,
     /// The last frame a draw reached them, and the last frame the whole
@@ -1817,7 +1821,7 @@ struct Atlas {
 
 impl Atlas {
     fn new(resource: usize, size: (u32, u32), cell: (u32, u32), cols: u32) -> Self {
-        Self { resource, size, cell, cols, frame: u64::MAX, draws: true, drawn: None, filled: None, cleared: None }
+        Self { resource, size, cell, cols, decided: [(u64::MAX, true); DECIDED], next: 0, drawn: None, filled: None, cleared: None }
     }
 
     /// Whether the far cells hold a drawing: one reached them after the
@@ -1838,14 +1842,22 @@ impl Atlas {
     /// Whether the far cells are drawn in `frame`: decided at the first
     /// ask of the frame, then the same for all of it.
     fn draws(&mut self, frame: u64, every: u64, same_frame: bool) -> bool {
-        if self.frame != frame {
-            self.frame = frame;
-            self.draws = !self.holds(same_frame) || self.drawn.is_none_or(|d| frame < d || frame - d >= every);
-            if self.draws {
-                self.drawn = Some(frame);
-            }
+        if let Some(&(_, draws)) = self.decided.iter().find(|(f, _)| *f == frame) {
+            return draws;
         }
-        self.draws
+        let draws = !self.holds(same_frame) || self.drawn.is_none_or(|d| frame < d || frame - d >= every);
+        if draws {
+            self.drawn = self.drawn.max(Some(frame));
+        }
+        self.decided[self.next] = (frame, draws);
+        self.next = (self.next + 1) % DECIDED;
+        draws
+    }
+
+    /// The last frame up to `frame` its far cells were decided drawn in,
+    /// among those it keeps.
+    fn last_drawn(&self, frame: u64) -> Option<u64> {
+        self.decided.iter().filter(|&&(f, d)| d && f != u64::MAX && f <= frame).map(|&(f, _)| f).max()
     }
 }
 
@@ -1853,13 +1865,15 @@ impl Atlas {
 /// being recorded (`LARP_SHADOW_FAR_EVERY`), decided now if no draw or clear
 /// of the frame asked yet; `None` when it is off or no atlas was seen
 /// (`crate::shadowfreeze`). The atlas drawn to last. With it, the frame's
-/// number and the far cascades' rhythm (one frame in `every`).
-pub(crate) fn far_drawn_now() -> Option<(bool, u64, u64)> {
+/// number, the far cascades' rhythm (one frame in `every`) and the last
+/// frame they were decided drawn in (this one, if drawn).
+pub(crate) fn far_drawn_now() -> Option<(bool, u64, u64, Option<u64>)> {
     let far = far_every()?;
     let frame = recorded_frame();
     let mut atlases = ATLASES.lock().unwrap_or_else(|e| e.into_inner());
     let a = atlases.iter_mut().max_by_key(|a| a.filled.map_or(0, |f| f + 1))?;
-    Some((a.draws(frame, far.every, frames_are_the_render_threads()), frame, far.every))
+    let draws = a.draws(frame, far.every, frames_are_the_render_threads());
+    Some((draws, frame, far.every, a.last_drawn(frame)))
 }
 
 /// Whether [`recorded_frame`] counts the render thread's frames (else
@@ -1897,10 +1911,14 @@ fn far_cells_draw(resource: usize, size: (u32, u32), cell: (u32, u32), cols: u32
     let a = &mut atlases[at];
     let draws = a.draws(frame, every, frames_are_the_render_threads());
     if draws {
-        a.filled = Some(frame);
+        // (The latest: an earlier frame's list may be translated after.)
+        a.filled = a.filled.max(Some(frame));
     }
     draws
 }
+
+/// Frames an [`Atlas`] keeps its decision for.
+const DECIDED: usize = 8;
 
 /// For a clear of the depth texture `resource` (`size` gives its size) with
 /// the title's `rects` (none: all of it): if it is a shadow atlas whose far
@@ -1915,7 +1933,7 @@ pub(crate) fn far_clear(resource: usize, size: impl FnOnce() -> (u32, u32), rect
         let frame = recorded_frame();
         if a.size != size() || a.draws(frame, far.every, frames_are_the_render_threads()) {
             // Drawn whole after it (or made again: the next draw sees it).
-            a.cleared = Some(frame);
+            a.cleared = a.cleared.max(Some(frame));
             return None;
         }
         (a.cell, a.cols, a.size)
@@ -1999,6 +2017,24 @@ mod far_every_tests {
         a.cleared = Some(18);
         assert!(a.draws(19, 3, false));
         assert!(!a.holds(false) && a.holds(true));
+    }
+
+    #[test]
+    fn far_cells_keep_their_frames_decision_when_lists_interleave() {
+        // Lists of two frames translated at once (`LARP_DEFER_LISTS`): the
+        // earlier frame asked again after the next one keeps its turn.
+        let mut a = Atlas::new(1, (768, 3072), (768, 768), 1);
+        assert!(a.draws(10, 3, true));
+        a.cleared = Some(10);
+        a.filled = Some(10);
+        assert!(!a.draws(11, 3, true));
+        assert!(a.draws(10, 3, true));
+        assert!(!a.draws(12, 3, true));
+        assert!(!a.draws(11, 3, true));
+        assert!(a.draws(13, 3, true));
+        assert!(!a.draws(12, 3, true));
+        assert_eq!(a.last_drawn(12), Some(10));
+        assert_eq!(a.last_drawn(13), Some(13));
     }
 
     #[test]

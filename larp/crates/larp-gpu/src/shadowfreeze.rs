@@ -93,7 +93,13 @@ mod at {
     pub(super) const NEVER_LATE: usize = 16;
     pub(super) const NEVER_DRAWN: usize = 17;
     pub(super) const NEVER_ALIEN: usize = 18;
-    pub(super) const N: usize = 19;
+    /// A resting frame's view whose drawing (the last frame the far
+    /// cascades were decided drawn in, as it was bound) is not the one
+    /// noted: that frame's views were not dealt with, and the atlas holds
+    /// a newer drawing than the noted one (frames 4 and 5 after the
+    /// drawing were seen, 11/12).
+    pub(super) const MISSED: usize = 19;
+    pub(super) const N: usize = 20;
 }
 static COUNTS: [AtomicU64; at::N] = [const { AtomicU64::new(0) }; at::N];
 /// The most frames since the drawing among the changed views (per line).
@@ -101,6 +107,41 @@ static MOST_AGE: AtomicU64 = AtomicU64::new(0);
 
 fn count(i: usize) {
     COUNTS[i].fetch_add(1, Relaxed);
+}
+
+/// A counter's name, for the capture's lines ([`note`]).
+fn name(i: usize) -> &'static str {
+    match i {
+        at::NO_DRAWING => "no drawing",
+        at::NO_NEAR => "no cascade 0 draw",
+        at::NEAR_DIFFERS => "cascade 1 differs",
+        at::TURNED => "sun turned",
+        at::DRAWN_WAITS => "drawn frame waiting for its far draws",
+        _ => "?",
+    }
+}
+
+/// In a build with diagnostics, what became of a readers' view, as a line
+/// of the captured frame's operations (`frame-<n>-ops.txt`, F7).
+fn note(block: &Block, what: impl FnOnce() -> String) {
+    note_in(0, block, what);
+}
+
+/// [`note`], in the line of a list (its first bind).
+fn note_in(list: usize, block: &Block, what: impl FnOnce() -> String) {
+    #[cfg(feature = "diagnostics")]
+    crate::capture::op(list, || {
+        format!(
+            "shadowfreeze: readers' view {:#x} of frame {} ({}, last drawn {:?}): {}",
+            block.address,
+            block.frame,
+            if block.drawn { "drawn" } else { "resting" },
+            block.last_drawn,
+            what()
+        )
+    });
+    #[cfg(not(feature = "diagnostics"))]
+    let _ = (list, block, what);
 }
 
 /// Whether it is on: the first cascade it freezes (the near ones are drawn
@@ -197,6 +238,9 @@ struct Block {
     /// `every`).
     frame: u64,
     every: u64,
+    /// The last frame the far cascades were decided drawn in, then: the
+    /// drawing the atlas holds for it.
+    last_drawn: Option<u64>,
     /// Whether a submission dealt with it for good.
     done: Mutex<bool>,
     /// Whether a submission looked for what was not there yet (counted
@@ -209,6 +253,7 @@ impl Block {
     fn wait(&self, why: usize) {
         if !self.waited.swap(true, Relaxed) {
             count(why);
+            note(self, || format!("waits: {}", name(why)));
         }
     }
 
@@ -312,7 +357,7 @@ pub(crate) fn seen(list: &HostList, address: u64, size: u32) {
         match blocks.iter().find(|b| b.address == address && b.words == words) {
             Some(b) => b.clone(),
             None => {
-                let Some((drawn, frame, every)) = crate::draw::far_drawn_now() else {
+                let Some((drawn, frame, every, last_drawn)) = crate::draw::far_drawn_now() else {
                     count(at::NO_ATLAS);
                     return;
                 };
@@ -322,8 +367,18 @@ pub(crate) fn seen(list: &HostList, address: u64, size: u32) {
                         count(gone.never(&CELLS.lock().unwrap_or_else(|e| e.into_inner())));
                     }
                 }
-                let b = Arc::new(Block { address, words, drawn, frame, every, done: Mutex::new(false), waited: AtomicBool::new(false) });
+                let b = Arc::new(Block {
+                    address,
+                    words,
+                    drawn,
+                    frame,
+                    every,
+                    last_drawn,
+                    done: Mutex::new(false),
+                    waited: AtomicBool::new(false),
+                });
                 blocks.push(b.clone());
+                note_in(std::ptr::from_ref(list) as usize, &b, || "first bound".to_owned());
                 b
             }
         }
@@ -366,6 +421,7 @@ fn submitted(block: &Block, far: usize) {
             frame: block.frame,
         });
         count(at::DRAWN);
+        note(block, || format!("drawing taken, far centres {:?}", &centres[far..]));
         *done = true;
         return;
     }
@@ -377,8 +433,15 @@ fn submitted(block: &Block, far: usize) {
     // when a drawn frame's draws came late; a frame before it (its
     // submission after the drawing's) is not looked up.
     let age = block.frame.wrapping_sub(drawn.frame);
-    if block.frame < drawn.frame || age > 2 * block.every {
+    if block.frame < drawn.frame || age > 2 * block.every || block.last_drawn.is_some_and(|d| d < drawn.frame) {
         count(at::OLD);
+        note(block, || format!("left: too old (drawing of frame {})", drawn.frame));
+        *done = true;
+        return;
+    }
+    if block.last_drawn.is_some_and(|d| d > drawn.frame) {
+        count(at::MISSED);
+        note(block, || format!("left: its drawing missed (drawing noted of frame {})", drawn.frame));
         *done = true;
         return;
     }
@@ -392,11 +455,13 @@ fn submitted(block: &Block, far: usize) {
         }
         Err(why) => {
             count(why);
+            note(block, || format!("left: {} (drawing of frame {})", name(why), drawn.frame));
             *done = true;
             return;
         }
     };
     *done = true;
+    let drawing_frame = drawn.frame;
     drop(drawing);
     // The words from the far cascades' scales to the end of the offsets:
     // the near cascades' offsets between them as the title wrote them.
@@ -407,6 +472,7 @@ fn submitted(block: &Block, far: usize) {
     out[52 + 4 * far..52 + 4 * far + n].copy_from_slice(&patch[n..]);
     if out[from..to] == w[from..to] {
         count(at::ALL_LEFT);
+        note(block, || "left: nothing to change".to_owned());
         return;
     }
     // Still the title's bytes there (else the title wrote the place again:
@@ -421,6 +487,7 @@ fn submitted(block: &Block, far: usize) {
     let same = now[..len].chunks_exact(4).zip(&w[from..to]).all(|(b, w)| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) == *w);
     if !same {
         count(at::UNREAD);
+        note(block, || "left: rewritten by the title".to_owned());
         return;
     }
     let bytes: Vec<u8> = out[from..to].iter().flat_map(|w| w.to_le_bytes()).collect();
@@ -433,6 +500,14 @@ fn submitted(block: &Block, far: usize) {
     }
     written.push((block.address, out));
     count(at::PATCHED);
+    note(block, || {
+        let hex = |w: &[u32]| w.iter().map(|w| format!("{w:08x}")).collect::<Vec<_>>().join(" ");
+        format!(
+            "changed with the drawing of frame {drawing_frame} (age {age}), words {from}..{to} from [{}] to [{}]",
+            hex(&w[from..to]),
+            hex(&out[from..to])
+        )
+    });
     COUNTS[at::AGES].fetch_add(age, Relaxed);
     MOST_AGE.fetch_max(age, Relaxed);
 }
@@ -519,7 +594,7 @@ pub(crate) fn line(frames: f64) {
         "shadows: far cascades frozen with the atlas, a frame: views bound of 480 bytes {:.0} (cascade draws' {:.0}), \
          of 656 bytes {:.0} (readers' {:.0}); readers' views {:.2} of a drawn frame, {:.2} changed ({:.2} frames after the drawing, {} at most); left: \
          no drawing \
-         {:.2}, no cascade 0 draw {:.2}, cascade 1 differs {:.2}, sun turned {:.2}, too old {:.2}, nothing to change \
+         {:.2}, no cascade 0 draw {:.2}, cascade 1 differs {:.2}, sun turned {:.2}, too old {:.2}, its drawing missed {:.2}, nothing to change \
          {:.2}, rewritten by the title {:.2}; no atlas yet {:.2}; drawn frame waiting for its far draws {:.2}; never dealt \
          with: cascade 0 drawn after {:.2}, far draws never came {:.2}, of no sun cascade drawn (another view) {:.2}",
         c[at::SEEN_480],
@@ -535,6 +610,7 @@ pub(crate) fn line(frames: f64) {
         c[at::NEAR_DIFFERS],
         c[at::TURNED],
         c[at::OLD],
+        c[at::MISSED],
         c[at::ALL_LEFT],
         c[at::UNREAD],
         c[at::NO_ATLAS],
