@@ -438,7 +438,19 @@ Toutes ces PR sont sous licence GPL-3.0-or-later, comme larp.
   - Y doit être proche de 1 par image de repos.
   - Si Y vaut 0 alors que X n'est pas nul, le jeu vide l'atlas autrement (par un calcul ou une copie), et les ombres lointaines clignoteront. Dans ce cas, couper le réglage.
 - **Limite** : le mouvement d'une cascade n'est pas détecté, faute de signal fiable. En déplacement rapide, ou quand le soleil bouge, les ombres lointaines peuvent sauter ou retarder de N−1 images.
-- **À mesurer** : les images par seconde et la régularité aux lieux habituels, avec `GTX10_OMBRES_RYTHME=2` puis `=3` ; regarder les ombres au loin en courant et en voiture.
+- **Mesuré (11/12, N=3)** : aussi rapide que couper les cascades lointaines (`GTX10_OMBRES=far`). Le log donne 0,67 effacement réduit par image, soit 1 par image de repos : l'atlas est bien conservé.
+- **Vu en jeu (11/12, N=3)** :
+  - les ombres d'une voiture qui roule avancent par crans : attendu, accepté ;
+  - **défaut** : les ombres lointaines clignotent (elles disparaissent puis reviennent) dès que la caméra tourne ou que la voiture accélère. Écran fixe, aucun défaut.
+- **Cause (lecture du code, pas de capture en jeu)** : le réglage ne touche qu'aux dessins et à l'effacement de l'atlas, jamais aux constantes du jeu. Le jeu recalcule à chaque image la matrice de chaque cascade et l'écrit dans les tampons de constantes que lisent la passe d'ombres et la passe d'éclairage. Les images de repos, l'éclairage lit donc l'ancien contenu de l'atlas avec la matrice nouvelle.
+  - Caméra fixe, la matrice ne change pas : aucun défaut, ce qui colle avec l'essai.
+  - Le clignotement à la rotation montre que les cascades de ce jeu suivent la direction de la vue (cadre et plage de profondeur ajustés à chaque image), pas seulement la position par pas de texel. Quand la plage de profondeur change, la comparaison bascule sur toute la cellule : l'ombre disparaît, puis revient à l'image redessinée.
+  - Cause secondaire possible, non vérifiée : des dessins d'une même cellule enregistrés par plusieurs fils, de part et d'autre du début d'image, mêlent ancien et nouveau contenu. Invisible caméra fixe, comme le défaut principal.
+- **Pas de correction dans cette branche** :
+  - figer aussi les matrices (garder, les images de repos, celles de la dernière image dessinée dans ce que lit l'éclairage) est la seule façon de garder le gain en mouvement. Mais l'émulateur ne sait pas où le jeu range ces matrices : quel tampon, à quel décalage, avec quelles autres valeurs liées (bornes des cascades, plage de profondeur, taille du texel), ni quelles passes les lisent (éclairage, transparents, brouillard, eau). Il faut d'abord une capture en jeu (`LARP_RECORD`) des constantes de la passe d'ombres et de la passe d'éclairage, sur deux images caméra en rotation. Ensuite seulement, une substitution de ces constantes dans une copie du tampon. Plusieurs heures, et un travail propre à ce jeu ;
+  - ne sauter que si la cascade n'a pas bougé : faute de savoir quelle constante porte la matrice, il faudrait comparer tout le contenu des tampons liés au premier dessin de la cellule, au risque qu'une valeur qui change à chaque image (temps, vent) empêche tout gain. Et l'écart ne se voit qu'au premier dessin, après l'effacement déjà réduit : il faudrait décider avec une image de retard, avec une image fausse à chaque départ de mouvement. Gain à l'arrêt seulement, là où il compte le moins. Écarté sans capture.
+- **Conseil** : laisser `GTX10_OMBRES_RYTHME` vide pour jouer. Pour le gain, `GTX10_OMBRES=far` (cascades lointaines coupées) reste le réglage sans clignotement.
+- **Reste à faire en jeu, si l'on veut reprendre l'idée** : vérifier la cause d'un coup d'œil (N=3, caméra qui tourne lentement à pied : les ombres lointaines doivent glisser ou s'éteindre une image sur trois, et rien avec `=2,keep=4`, qui ne laisse aucune cascade au repos), puis la capture des constantes décrite plus haut.
 
 ### Shaders fp16
 
