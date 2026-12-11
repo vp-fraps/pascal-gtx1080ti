@@ -1600,6 +1600,9 @@ fn table_constants(
     }
     let (buffer, offset, _, to) = list.scratch_view(u64::from(size))?;
     list.defer_fill(to, address as *const u8, size as usize, crate::host::StepFrom::FillTable);
+    // `LARP_SHADOW_FAR_FREEZE`: the sun's far cascades as the atlas holds
+    // them, in a frame they rest.
+    crate::shadowfreeze::bound(list, to, address, size);
     #[cfg(feature = "diagnostics")]
     drawstat::add(drawstat::CONSTANTS_FILLED, 1);
     Some(Constants::At(buffer.to_owned(), offset))
@@ -1652,6 +1655,7 @@ pub(crate) fn shadow_line(frames: f64) {
     if left_out != 0 && frames > 0.0 {
         tracing::info!("shadows: {:.0} mesh draws a frame left out in far cascades", left_out as f64 / frames);
     }
+    crate::shadowfreeze::line(frames);
     let rested = SHADOW_RESTED.swap(0, Ordering::Relaxed);
     let narrowed = SHADOW_NARROWED.swap(0, Ordering::Relaxed);
     if let Some(far) = far_every()
@@ -1687,6 +1691,12 @@ struct FarEvery {
     every: u64,
     /// The near cascades, drawn every frame: the cells before this one.
     keep: u32,
+}
+
+/// The near cascades `LARP_SHADOW_FAR_EVERY` draws every frame (the cells
+/// before this one), if it is on (`crate::shadowfreeze`).
+pub(crate) fn far_keep() -> Option<u32> {
+    far_every().map(|far| far.keep)
 }
 
 fn far_every() -> Option<FarEvery> {
