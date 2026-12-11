@@ -80,9 +80,18 @@ mod at {
     /// view whose far cascades' draws are not seen yet.
     pub(super) const NO_ATLAS: usize = 13;
     pub(super) const DRAWN_WAITS: usize = 14;
-    pub(super) const N: usize = 15;
+    /// The changed views' frames since the drawing, summed (their mean in
+    /// the line), and the most of them.
+    pub(super) const AGES: usize = 15;
+    /// Readers' views forgotten (older than the latest `BLOCKS_KEPT`) with
+    /// no submission having dealt with them: of a resting frame, left as
+    /// the title wrote them.
+    pub(super) const NEVER: usize = 16;
+    pub(super) const N: usize = 17;
 }
 static COUNTS: [AtomicU64; at::N] = [const { AtomicU64::new(0) }; at::N];
+/// The most frames since the drawing among the changed views (per line).
+static MOST_AGE: AtomicU64 = AtomicU64::new(0);
 
 fn count(i: usize) {
     COUNTS[i].fetch_add(1, Relaxed);
@@ -178,6 +187,10 @@ struct Block {
     /// Whether the far cascades are drawn in its frame, as the atlas's
     /// draws decide it (`crate::draw::far_drawn_now`) at its first bind.
     drawn: bool,
+    /// Its frame's number then, and the far cascades' rhythm (one frame in
+    /// `every`).
+    frame: u64,
+    every: u64,
     /// Whether a submission dealt with it for good.
     done: Mutex<bool>,
 }
@@ -200,8 +213,11 @@ struct Drawn {
     axes: [u32; 9],
     scales: [[u32; 4]; CASCADES],
     centres: [Option<[f64; 3]>; CASCADES],
-    /// Resting frames' views dealt with since.
-    rested: u32,
+    /// The frame's number. A resting frame's views, a few dozen a frame,
+    /// follow it while their frame is at most `2 × every` after it (the 1st
+    /// version counted the views, not the frames, and let most of them go
+    /// after 16: seen in play, 11/12).
+    frame: u64,
 }
 
 /// The last drawing of the far cascades.
@@ -212,7 +228,8 @@ static DRAWING: Mutex<Option<Drawn>> = Mutex::new(None);
 /// later binds, left alone).
 static BLOCKS: Mutex<Vec<Arc<Block>>> = Mutex::new(Vec::new());
 static WRITTEN: Mutex<Vec<(u64, [u32; READER_WORDS])>> = Mutex::new(Vec::new());
-const BLOCKS_KEPT: usize = 8;
+/// A few dozen readers' views a frame (seen in play, 11/12).
+const BLOCKS_KEPT: usize = 128;
 
 /// A bind of `list` names a table's constant view of `size` bytes at title
 /// `address`: a draw's view of a cascade is noted; for the readers' view, a
@@ -265,14 +282,17 @@ pub(crate) fn seen(list: &HostList, address: u64, size: u32) {
         match blocks.iter().find(|b| b.address == address && b.words == words) {
             Some(b) => b.clone(),
             None => {
-                let Some(drawn) = crate::draw::far_drawn_now() else {
+                let Some((drawn, frame, every)) = crate::draw::far_drawn_now() else {
                     count(at::NO_ATLAS);
                     return;
                 };
                 if blocks.len() >= BLOCKS_KEPT {
-                    blocks.remove(0);
+                    let gone = blocks.remove(0);
+                    if !*gone.done.lock().unwrap_or_else(|e| e.into_inner()) {
+                        count(at::NEVER);
+                    }
                 }
-                let b = Arc::new(Block { address, words, drawn, done: Mutex::new(false) });
+                let b = Arc::new(Block { address, words, drawn, frame, every, done: Mutex::new(false) });
                 blocks.push(b.clone());
                 b
             }
@@ -313,17 +333,21 @@ fn submitted(block: &Block, far: usize) {
             axes,
             scales: std::array::from_fn(|i| std::array::from_fn(|k| w[36 + 4 * i + k])),
             centres: std::array::from_fn(|i| centres[i].filter(|_| i >= far)),
-            rested: 0,
+            frame: block.frame,
         });
         count(at::DRAWN);
         *done = true;
         return;
     }
-    let Some(drawn) = drawing.as_mut() else {
+    let Some(drawn) = drawing.as_ref() else {
         count(at::NO_DRAWING);
         return;
     };
-    if drawn.rested >= 16 {
+    // Its frame's age since the drawing: 1 to `every - 1` as a rule, more
+    // when a drawn frame's draws came late; a frame before it (its
+    // submission after the drawing's) is not looked up.
+    let age = block.frame.wrapping_sub(drawn.frame);
+    if block.frame < drawn.frame || age > 2 * block.every {
         count(at::OLD);
         *done = true;
         return;
@@ -338,7 +362,6 @@ fn submitted(block: &Block, far: usize) {
             return;
         }
     };
-    drawn.rested += 1;
     *done = true;
     drop(drawing);
     // The words from the far cascades' scales to the end of the offsets:
@@ -376,6 +399,8 @@ fn submitted(block: &Block, far: usize) {
     }
     written.push((block.address, out));
     count(at::PATCHED);
+    COUNTS[at::AGES].fetch_add(age, Relaxed);
+    MOST_AGE.fetch_max(age, Relaxed);
 }
 
 /// The centres of the near cascades in a frame, from their draws: the
@@ -454,17 +479,23 @@ pub(crate) fn line(frames: f64) {
         return;
     }
     let c: [f64; at::N] = std::array::from_fn(|i| COUNTS[i].swap(0, Relaxed) as f64 / frames);
+    let mean_age = if c[at::PATCHED] > 0.0 { c[at::AGES] / c[at::PATCHED] } else { 0.0 };
+    let most_age = MOST_AGE.swap(0, Relaxed);
     tracing::info!(
         "shadows: far cascades frozen with the atlas, a frame: views bound of 480 bytes {:.0} (cascade draws' {:.0}), \
-         of 656 bytes {:.0} (readers' {:.0}); readers' views {:.2} of a drawn frame, {:.2} changed; left: no drawing \
+         of 656 bytes {:.0} (readers' {:.0}); readers' views {:.2} of a drawn frame, {:.2} changed ({:.2} frames after the drawing, {} at most); left: \
+         no drawing \
          {:.2}, no cascade 0 draw {:.2}, cascade 1 differs {:.2}, sun turned {:.2}, too old {:.2}, nothing to change \
-         {:.2}, rewritten by the title {:.2}; no atlas yet {:.2}; drawn frame waiting for its far draws {:.2}",
+         {:.2}, rewritten by the title {:.2}, never dealt with {:.2}; no atlas yet {:.2}; drawn frame waiting for its far \
+         draws {:.2}",
         c[at::SEEN_480],
         c[at::CELLS],
         c[at::SEEN_656],
         c[at::READERS],
         c[at::DRAWN],
         c[at::PATCHED],
+        mean_age,
+        most_age,
         c[at::NO_DRAWING],
         c[at::NO_NEAR],
         c[at::NEAR_DIFFERS],
@@ -472,6 +503,7 @@ pub(crate) fn line(frames: f64) {
         c[at::OLD],
         c[at::ALL_LEFT],
         c[at::UNREAD],
+        c[at::NEVER],
         c[at::NO_ATLAS],
         c[at::DRAWN_WAITS]
     );
@@ -524,6 +556,14 @@ mod tests {
         "3e13b3a9 3d5dd366 3f7cf17b 00000000 bf6ccd59 beb1d20d 3e1dc501 00000000 00000000 00000000 00000000 3f800000",
         "450ce61d 459812a9 c1d11a50 3f800000",
     ];
+    // Cascade 3's draw view in the drawn frame (the same capture, file 7478).
+    const DRAWN_CELL3: &[&str] = &[
+        "3eb3f82c 3e13b3a9 bf6ccd59 00000000 bf6fa9f1 3d5dd366 beb1d20d 00000000 00000000 3f7cf17b 3e1dc501 00000000",
+        "00000000 00000000 00000000 3f800000 3bf62ed8 00000000 00000000 00000000 00000000 3bf62ef5 00000000 00000000",
+        "00000000 00000000 bb0a9adb 00000000 80000000 80000000 3f000000 3f800000 3eb3f82c bf6fa9f1 00000000 00000000",
+        "3e13b3a9 3d5dd366 3f7cf17b 00000000 bf6ccd59 beb1d20d 3e1dc501 00000000 00000000 00000000 00000000 3f800000",
+        "450a33d5 459af107 c13a298c 3f800000",
+    ];
     const DRAWN_CELL2: &[&str] = &[
         "3eb3f82c 3e13b3a9 bf6ccd59 00000000 bf6fa9f1 3d5dd366 beb1d20d 00000000 00000000 3f7cf17b 3e1dc501 00000000",
         "00000000 00000000 00000000 3f800000 3cbb9a06 00000000 00000000 00000000 00000000 3cbb9a06 00000000 00000000",
@@ -546,12 +586,12 @@ mod tests {
         w
     }
 
-    fn drawn(view: &[u32], cell2: &Cell) -> Drawn {
+    fn drawn(view: &[u32], cell2: &Cell, cell3: Option<&Cell>) -> Drawn {
         Drawn {
             axes: axes(view),
             scales: std::array::from_fn(|i| std::array::from_fn(|k| view[36 + 4 * i + k])),
-            centres: [None, None, Some(cell2.centre), None],
-            rested: 0,
+            centres: [None, None, Some(cell2.centre), cell3.map(|c| c.centre)],
+            frame: 0,
         }
     }
 
@@ -572,7 +612,7 @@ mod tests {
         let view = words(DRAWN_VIEW, READER_WORDS);
         let c0 = cell(&words(DRAWN_CELL0, WRITER / 4)).unwrap();
         let c2 = cell(&words(DRAWN_CELL2, WRITER / 4)).unwrap();
-        let p = frozen(&view, &drawn(&view, &c2), Near { first: Some(c0.centre), second: None }, 2).unwrap();
+        let p = frozen(&view, &drawn(&view, &c2, None), Near { first: Some(c0.centre), second: None }, 2).unwrap();
         // Cascade 2: scales at 0..4, offsets at 8..12.
         assert_eq!(p[..4], view[44..48]);
         for a in 0..3 {
@@ -581,6 +621,13 @@ mod tests {
         // Cascade 3 had no draw: left as written.
         assert_eq!(p[4..8], view[48..52]);
         assert_eq!(p[12..16], view[64..68]);
+        // With its draw, the title's offsets too.
+        let c3 = cell(&words(DRAWN_CELL3, WRITER / 4)).unwrap();
+        let p = frozen(&view, &drawn(&view, &c2, Some(&c3)), Near { first: Some(c0.centre), second: None }, 2).unwrap();
+        assert_eq!(p[4..8], view[48..52]);
+        for a in 0..3 {
+            assert!((f(p[12 + a]) - f(view[64 + a])).abs() < 1e-6, "cascade 3, axis {a}");
+        }
     }
 
     /// In the next frame, which rests, cascade 2 is looked up where it was
@@ -593,12 +640,19 @@ mod tests {
         let view = words(RESTING_VIEW, READER_WORDS);
         let c0 = cell(&words(RESTING_CELL0, WRITER / 4)).unwrap();
         let c2 = cell(&words(DRAWN_CELL2, WRITER / 4)).unwrap();
-        let p = frozen(&view, &drawn(&first, &c2), Near { first: Some(c0.centre), second: None }, 2).unwrap();
+        let c3 = cell(&words(DRAWN_CELL3, WRITER / 4)).unwrap();
+        let p = frozen(&view, &drawn(&first, &c2, Some(&c3)), Near { first: Some(c0.centre), second: None }, 2).unwrap();
         assert_eq!(p[..4], first[44..48]);
+        assert_eq!(p[4..8], first[48..52]);
         let want = [-0.312066, -0.044116, 0.490795];
         for a in 0..3 {
             assert!((f(p[8 + a]) - want[a]).abs() < 2e-6, "axis {a}: {}", f(p[8 + a]));
         }
         assert_eq!(p[11], view[63]);
+        let want = [-0.405099, -0.054395, 0.476635];
+        for a in 0..3 {
+            assert!((f(p[12 + a]) - want[a]).abs() < 2e-6, "cascade 3, axis {a}: {}", f(p[12 + a]));
+        }
+        assert_eq!(p[15], view[67]);
     }
 }

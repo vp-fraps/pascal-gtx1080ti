@@ -1819,12 +1819,14 @@ impl Atlas {
 /// Whether the far cells of the sun's shadow atlas are drawn in the frame
 /// being recorded (`LARP_SHADOW_FAR_EVERY`), decided now if no draw or clear
 /// of the frame asked yet; `None` when it is off or no atlas was seen
-/// (`crate::shadowfreeze`). The atlas drawn to last.
-pub(crate) fn far_drawn_now() -> Option<bool> {
+/// (`crate::shadowfreeze`). The atlas drawn to last. With it, the frame's
+/// number and the far cascades' rhythm (one frame in `every`).
+pub(crate) fn far_drawn_now() -> Option<(bool, u64, u64)> {
     let far = far_every()?;
+    let frame = recorded_frame();
     let mut atlases = ATLASES.lock().unwrap_or_else(|e| e.into_inner());
     let a = atlases.iter_mut().max_by_key(|a| a.filled.map_or(0, |f| f + 1))?;
-    Some(a.draws(recorded_frame(), far.every, frames_are_the_render_threads()))
+    Some((a.draws(frame, far.every, frames_are_the_render_threads()), frame, far.every))
 }
 
 /// Whether [`recorded_frame`] counts the render thread's frames (else
