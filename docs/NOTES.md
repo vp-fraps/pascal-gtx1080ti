@@ -294,6 +294,8 @@ Deux parties sur l'exe 1.3.1 + gel 8 (`d0eef2c`), même route jusqu'à la ville,
 - « being made » est à 0 dans les 226 lignes en jeu des deux journaux 1.3.1 : ce ne sont pas des pipelines en cours de création. Le plus probable : les feuillages laissés de côté, dont le nombre suit ce qu'il y a à l'écran (2 à 6,5 par image sur la vue fixe des campagnes, d'un lancement à l'autre). Hypothèse : le journal ne disait pas la raison.
 - Ajouté (`draw.rs`, `DropWhy`) : une ligne `draws not run, a frame, by reason: …` après chaque ligne `fps` où il y en a, par raison (sautés, laissés de côté ou refusés, pipeline mesh en cours, autre en cours, constructeur de structures, autre sorte, liaison refusée, tampons refusés). Draws des exécutions indirectes compris. Test : `draw::dropped_why_tests`.
 
+**Exe d'essai** (`C:\Dev\essai-131-b\larp.exe`, MD5 `c97b785a997c3fd420d5902e8513bcc2`, avec le `shader-replace` d'`essai-131-gel8`) : le gel 8, la ligne des draws perdus par raison et la ligne F10 renommée. Même cache de shaders traduits et mêmes blobs que l'exe installé : ni `larp-shader` ni `shader_cache.rs` ni la description des pipelines ne changent ; seul le « warm manifest » est réécrit au premier lancement. Tests : `larp-core` 46, `larp-game` 75, `larp-gpu` 635 (+1), `larp-hle` 437, `larp-shader` 108 + intégration (`--skip gpu`, `LARP_DXIL` posé). Rien d'installé, jeu non lancé ; marche à suivre dans `C:\Dev\essai-131-b\ESSAIS.txt` (le geste du cache NVIDIA d'abord, puis A et B).
+
 ## larp 1.3.0 et 1.3.1-rc.3 : ce que le pack y gagnerait (lu le 10/12, rien de mesuré)
 
 Le pack est bâti sur larp 1.2.6-rc.1 (commit amont `6e1c82a2`). Depuis : 87 commits jusqu'à `v1.3.1-rc.3` (9/12, encore en test). Ce qui touche un joueur du pack :
