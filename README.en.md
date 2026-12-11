@@ -6,7 +6,9 @@ Fork of [cicicitroen/pascal-gtx10](https://github.com/cicicitroen/pascal-gtx10),
 
 ## Install
 
-This fork publishes no pack and no exe to download: **install the original pack** ([step by step below](#play)), then add what you want:
+**Ready-to-use package** (larp 1.3.0 with the sound fix, the launcher and the rest): in this fork's [Releases](../../releases), with its SHA-256. It goes on top of larp 1.3.0; the release page gives the steps. Built from `main` by `outils/paquet.ps1`, measured on a GTX 1080 Ti only.
+
+Without it, start from the original pack ([step by step below](#play)) and add what you want:
 - **Recommended settings only** ([below](#recommended-settings-on-a-gtx-1080-ti)): `GTX10_OMBRES`, `LARP_REFLEX` and `LARP_ONE_QUEUE` already work with the original pack v1.2. Nothing to build: add the lines to `config-gtx10.cmd`.
 - **Launcher** (gamepad, sharpening): replace `C:\Larp\Jouer-GTX10.cmd` with [`jeu/Jouer-GTX10.cmd`](jeu/Jouer-GTX10.cmd), then delete `config-gtx10.cmd` so the launcher asks its questions again.
 - **larp 1.3.0 and the rest**: build (`outils/compiler-larp.ps1`, `outils/compiler-meshemu.ps1`, see [docs/COMPILER.md](docs/COMPILER.md)), then replace `bin\larp.exe`, `bin\d3d12.dll` **and the `bin\shader-replace` folder** (rebuilt by the build in `larp\target\shader-replace`: another exe's folder makes some game programs refused). `outils/paquet.ps1` gathers it all. You need Rust, the Visual Studio C++ Build Tools and a recent DXC (Windows SDK 10.0.22621 or later; an older SDK rejects HLSL 2021: then point `$env:DXC` to a recent [DXC](https://github.com/microsoft/DirectXShaderCompiler/releases)). On first start larp translates its shaders again (about 7 min); pipelines already compiled stay valid.
