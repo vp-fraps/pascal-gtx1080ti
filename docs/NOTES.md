@@ -411,6 +411,53 @@ Passes coupées, le validateur refuse déjà les mêmes programmes : 120, 17 et 
   - l'amont l'a recoupé en deux PR ouvertes, #4534 (`HOIST`) et #4536 (LICM), sur un `main` plus récent. Elles ne s'appliquent pas non plus (5 morceaux sur 9 refusés). À reprendre quand elles seront fusionnées.
 - **JonasGMorsch `33abdf5`** (`LARP_W32_BARRIER_OPT`, PR larp #772 ouverte) : il dépend de l'élimination de barrières de `2839a54`.
 
+## Branche essai-1112 (11/12)
+
+La branche `essai-1112` part de `vodka`. Elle reprend la branche `shaders`, puis ajoute les modifications ci-dessous, une par commit. **Les interrupteurs sont tous coupés par défaut** : sans variable, l'exe se comporte comme celui de `vodka` + `shaders`. Les reprises de stabilité, elles, n'ont pas d'interrupteur. Rien n'est mesuré en jeu.
+
+| Commit | Interrupteur | Ce qu'il fait | Origine |
+|---|---|---|---|
+| `c08a04d` | `GTX10_OMBRES_RYTHME=N` dans `config-gtx10.cmd` (→ `LARP_SHADOW_FAR_EVERY`) | Ombres lointaines du soleil redessinées une image sur N (N de 2 à 8). Les 2 cellules proches de l'atlas sont redessinées à chaque image. | écrit ici, dans la même idée que `GTX10_OMBRES` |
+| `e3579c9` | `LARP_SHADER_F16_RNE=1` | Conversion flottant 32 → 16 bits arrondie au plus proche, en 17 opérations entières, au lieu de l'arrondi actuel. | PR larpcity/larp #3825 (tête `c362fe0`), avec ses tests |
+| `28b55d4` | `LARP_SHADER_F16_RTZ=1` | Arrondi vers zéro du fp16 par l'instruction de conversion de SM5 (`legacyF32ToF16`), sur NVIDIA seulement. Le message du commit cite `13ed1a9` : la tête de la PR est `039abdc`. | PR larpcity/larp #5343 (même idée que #1512), avec ses tests |
+| `c1edcc1` | aucun | Vues typées de tampons : 4 Kio de marge après le dernier élément (carrés dans le ciel). | PR #5522 |
+| `54637fe` | aucun | Fenêtres du flux lues et écrites sans lecture déchirée (seqlock). | PR #5538 |
+| `3c576c9` | aucun | Allocateurs de listes remis à zéro gardés sur le fil qui les a créés. | PR #5573 |
+| `86c113e` | aucun | Tables persistantes : écritures de longueur nulle, bornes sur 64 bits, ordre Acquire/Release. Conflit avec notre reprise de #3863 réglé à la main : notre `will_write` est gardé. | PR #5556 |
+| `a1bc5e9` | aucun | Ray tracing : écritures des structures ordonnées entre files face aux lectures RT. Un morceau a été replacé à la main dans `rt::copied`. | PR #5507 |
+
+Toutes ces PR sont sous licence GPL-3.0-or-later, comme larp.
+
+### Ombres lointaines une image sur N
+
+- **Réglage** : `set "GTX10_OMBRES_RYTHME=2"` (ou 3, 4…) dans `config-gtx10.cmd`. On peut garder 1 ou 3 cellules proches au lieu de 2 avec `LARP_SHADOW_FAR_EVERY=2,keep=3`.
+- **Principe** : les images de repos, les dessins dans les cellules lointaines de l'atlas d'ombres sont sautés. Leur effacement est réduit aux cellules proches, si bien que l'ombre de l'image d'avant reste dans l'atlas.
+- **À lire dans le log** : la ligne `shadows: far cascades drawn one frame in N: X draws a frame left out, Y atlas clears a frame narrowed to the near cascades`.
+  - Y doit être proche de 1 par image de repos.
+  - Si Y vaut 0 alors que X n'est pas nul, le jeu vide l'atlas autrement (par un calcul ou une copie), et les ombres lointaines clignoteront. Dans ce cas, couper le réglage.
+- **Limite** : le mouvement d'une cascade n'est pas détecté, faute de signal fiable. En déplacement rapide, ou quand le soleil bouge, les ombres lointaines peuvent sauter ou retarder de N−1 images.
+- **À mesurer** : les images par seconde et la régularité aux lieux habituels, avec `GTX10_OMBRES_RYTHME=2` puis `=3` ; regarder les ombres au loin en courant et en voiture.
+
+### Shaders fp16
+
+- **Les deux interrupteurs entrent dans la clé du cache** (`larp_shader::SWITCHES`).
+  - Chaque combinaison a donc sa propre traduction.
+  - Tout coupé, la traduction est identique octet pour octet : le pilote ne recompile aucune pipeline (voir « Effet sur le cache » plus haut). Il y aura seulement la retraduction d'environ 7 min au premier lancement, comme pour tout nouvel exe.
+- **Validation** : ni l'une ni l'autre n'a jamais tourné en jeu. #3825 est validée en amont sur RADV, #5343 sur NVIDIA. Un défaut d'image (couleurs, halos, brouillard) les désigne.
+
+### Écarté
+
+- **#3458 (constantes à la racine, avec le correctif du relecteur)** : c'est une réécriture lourde.
+  - Elle n'a pas d'interrupteur en amont.
+  - Elle change environ 1 200 lignes, plus 900 pour le correctif, dans les chemins de liaison les plus chauds (`draw.rs`, `pipeline/host.rs`, `host.rs`).
+  - Elle fait passer le format du cache de v2 à v3, et demande une traduction à part pour les shaders de remplacement.
+  - Sur notre base, 6 morceaux ne s'appliquent qu'approximativement, et un mainteneur posait encore des questions de validation le 11/12.
+  - À reprendre sur une branche à part, une fois fusionnée en amont.
+- **#1512** : même idée que #5343, déjà reprise.
+- **#936 (regroupement des petites écritures du tas alimenté)** :
+  - 3 morceaux sur 8 sont refusés, dans `Feed::queue`, `take_for_send` et `send`, les fonctions mêmes que notre reprise de #3859 (`LARP_OPT_FEED_UNLOCKED`, −7 % mesuré la nuit) a modifiées ;
+  - et elle est active par défaut (`LARP_HEAP_COALESCE=0` pour la couper) : c'est un changement de performance, pas un correctif.
+
 ## Lossless Scaling (génération d'images sur une 2e carte)
 
 Profil qui marche : LSFG 3, adaptatif 30, flow scale 100, capture DXGI, génération sur la 2e carte. À 15–22 img/s de base, les mouvements rapides de caméra déforment (il faut 30–40 vraies images/s pour bien faire). Essais possibles : Queue target 1, ou X2 fixe.
