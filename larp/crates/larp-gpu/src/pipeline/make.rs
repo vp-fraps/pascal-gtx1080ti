@@ -400,6 +400,11 @@ pub(crate) fn note_dropped(p: &Pending) {
     );
 }
 
+/// Whether `p` is still to be made (queued or being made), not refused.
+pub(crate) fn being_made(p: &Pending) -> bool {
+    p.made.get().is_none()
+}
+
 /// Why a pipeline has no host pipeline (diagnostics): its shaders that do
 /// not translate, else "refused" or "being made"; `None` if it has one.
 #[cfg(feature = "diagnostics")]

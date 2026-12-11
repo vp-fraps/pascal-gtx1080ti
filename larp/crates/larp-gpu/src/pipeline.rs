@@ -608,6 +608,12 @@ pub(crate) fn quad_pipeline<'a>(this: This) -> Option<&'a host::HostPipeline> {
     make::ready(p.quad.get_or_init(|| make::shared(make::Pending::quad_of(&p.host))))
 }
 
+/// Whether the host pipeline of a title pipeline is still to be made
+/// (queued or being made), not refused nor left out; false for null.
+pub(crate) fn being_made(this: This) -> bool {
+    !this.is_null() && make::being_made(&pipeline(this).host)
+}
+
 /// Host pipelines queued and not made yet.
 pub(crate) fn making() -> u64 {
     make::waiting()

@@ -692,7 +692,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "far_shadows",
         page: Page::Picture,
         label: "Far shadows",
-        about: "The sun's far shadows, changed while playing. Full: drawn every frame. One in three: the two far cascades drawn one frame in three and held in between (faster; far shadows of what moves step). Light: objects cast no shadow in the two far cascades (fastest; seen 5 to 25 m ahead). Default: as the launcher's variables say (LARP_SHADOW_FAR_EVERY with LARP_SHADOW_FAR_FREEZE, LARP_SKIP_SHADOW_MESH), full without them; a choice here wins over them.",
+        about: "The sun's far shadows, changed while playing. Full: drawn every frame. Optimized (`one in three` in settings.ini): the two far cascades drawn one frame in three and held in between (faster; far shadows of what moves step). Light: objects cast no shadow in the two far cascades (fastest; seen 5 to 25 m ahead). Default: as the launcher's variables say (LARP_SHADOW_FAR_EVERY with LARP_SHADOW_FAR_FREEZE, LARP_SKIP_SHADOW_MESH), full without them; a choice here wins over them.",
         target: Target::FarShadows,
         choices: &[c("full", 0.0), c("one in three", 1.0), c("light", 2.0)],
         when: When::Now,

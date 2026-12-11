@@ -1659,6 +1659,84 @@ pub(crate) fn shadow_line(frames: f64) {
     }
 }
 
+/// Why a draw, mesh dispatch or dispatch was not run on the host
+/// ([`drop_why`], [`dropped_line`]). The frame line's "dropped … without a
+/// host pipeline" counts them all, whatever the reason.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum DropWhy {
+    /// A shader in `LARP_SKIP_PIPELINES` or `skip=`.
+    Skipped,
+    /// A pipeline that will not be made: left out (`LARP_LEAVE_OUT`, the
+    /// Pascal hang list) or refused (a shader that does not translate, the
+    /// host refusing it).
+    Refused,
+    /// A mesh pipeline still being made (`LARP_ASYNC_MESH`: its draws are
+    /// dropped until it is).
+    MeshBeingMade,
+    /// Any other pipeline still being made.
+    BeingMade,
+    /// The console's ray tracing structure builder.
+    Builder,
+    /// A pipeline of another kind than the call (graphics for a mesh
+    /// dispatch, and so on).
+    OtherKind,
+    /// Its binding was refused (root signature, tables).
+    Bind,
+    /// Its vertex or index buffers were refused.
+    Inputs,
+}
+
+const DROP_WHYS: usize = 8;
+
+/// What [`dropped_line`] calls each reason, in [`DropWhy`]'s order.
+const DROP_WHY_TEXT: [&str; DROP_WHYS] = [
+    "skipped (LARP_SKIP_PIPELINES, skip=)",
+    "left out or refused (LARP_LEAVE_OUT, a shader that does not translate)",
+    "mesh pipeline being made (LARP_ASYNC_MESH)",
+    "other pipeline being made",
+    "the console's structure builder",
+    "pipeline of another kind",
+    "binding refused",
+    "vertex or index buffers refused",
+];
+
+/// Since the last frame line, by [`DropWhy`]; draws through indirect
+/// executions included.
+static DROPPED_WHY: [AtomicU64; DROP_WHYS] = [const { AtomicU64::new(0) }; DROP_WHYS];
+
+fn drop_why(why: DropWhy) {
+    DROPPED_WHY[why as usize].fetch_add(1, Ordering::Relaxed);
+}
+
+/// Why `pipeline` (a title pipeline, maybe null) has no host pipeline:
+/// still being made, or never to be.
+fn no_pipeline_why(pipeline: usize, mesh: bool) -> DropWhy {
+    match crate::pipeline::being_made(pipeline as This) {
+        true if mesh => DropWhy::MeshBeingMade,
+        true => DropWhy::BeingMade,
+        false => DropWhy::Refused,
+    }
+}
+
+/// The frame line's dropped draws by reason, a frame, when any were.
+pub(crate) fn dropped_line(frames: f64) {
+    let counts = DROPPED_WHY.each_ref().map(|c| c.swap(0, Ordering::Relaxed));
+    if frames <= 0.0 || counts.iter().all(|&n| n == 0) {
+        return;
+    }
+    tracing::info!("draws not run, a frame, by reason: {}", dropped_text(counts, frames));
+}
+
+fn dropped_text(counts: [u64; DROP_WHYS], frames: f64) -> String {
+    counts
+        .iter()
+        .zip(DROP_WHY_TEXT)
+        .filter(|(n, _)| **n != 0)
+        .map(|(&n, text)| format!("{text} {:.1}", n as f64 / frames))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// Draws to far shadow cascades left out since the last frame line because
 /// those cascades rest in their frame ([`State::far_shadow_resting`]).
 static SHADOW_RESTED: AtomicU64 = AtomicU64::new(0);
@@ -3861,13 +3939,16 @@ impl State {
     /// As [`State::prepare`], for draws (`mesh` false) or mesh dispatches.
     fn prepare_for(&mut self, list: &HostList, indexed: bool, mesh: bool) -> bool {
         if crate::pipeline::is_skipped(self.pipeline as This) {
+            drop_why(DropWhy::Skipped);
             return false;
         }
         let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) else {
+            drop_why(no_pipeline_why(self.pipeline, mesh));
             return false;
         };
         if p.compute || p.mesh != mesh {
             once!(mesh, "draw: a draw or mesh dispatch with another kind of pipeline is dropped");
+            drop_why(DropWhy::OtherKind);
             return false;
         }
         if p.rects && self.topology != RECTANGLES {
@@ -3876,9 +3957,11 @@ impl State {
         }
         let p = self.quad_pipeline(p);
         if !self.bind(list, p, false) {
+            drop_why(DropWhy::Bind);
             return false;
         }
         if !self.input_buffers(list, p.slots, indexed) {
+            drop_why(DropWhy::Inputs);
             return false;
         }
         self.targets_used(list);
@@ -4989,6 +5072,7 @@ impl State {
         self.corner = None;
         if crate::pipeline::is_skipped(self.pipeline as This) {
             DROPPED.fetch_add(1, Ordering::Relaxed);
+            drop_why(DropWhy::Skipped);
             #[cfg(feature = "diagnostics")]
             crate::pipeline::note_drop(self.pipeline as This);
             return;
@@ -4997,6 +5081,7 @@ impl State {
         // calls not hooked.
         if crate::pipeline::is_builder(self.pipeline as This) {
             DROPPED.fetch_add(1, Ordering::Relaxed);
+            drop_why(DropWhy::Builder);
             once!("ray-tracing structure builder: a stage of the console's is dispatched (its calls are not hooked), not run");
             #[cfg(feature = "diagnostics")]
             crate::pipeline::note_why_of(
@@ -5011,6 +5096,7 @@ impl State {
                 "dispatch: dropped, no host pipeline"
             );
             DROPPED.fetch_add(1, Ordering::Relaxed);
+            drop_why(no_pipeline_why(self.pipeline, false));
             #[cfg(feature = "diagnostics")]
             {
                 crate::pipeline::note_drop(self.pipeline as This);
@@ -5027,6 +5113,7 @@ impl State {
         }
         if !self.bind(list, p, true) {
             DROPPED.fetch_add(1, Ordering::Relaxed);
+            drop_why(DropWhy::Bind);
             return;
         }
         let asked = [x, y, z];
@@ -9818,4 +9905,23 @@ fn uav_barrier(list: &HostList) {
             ..Default::default()
         }])
     };
+}
+
+#[cfg(test)]
+mod dropped_why_tests {
+    use super::{DROP_WHYS, DropWhy, dropped_text};
+
+    #[test]
+    fn the_dropped_line_names_each_reason_seen_a_frame() {
+        let mut counts = [0u64; DROP_WHYS];
+        counts[DropWhy::Refused as usize] = 30;
+        counts[DropWhy::Skipped as usize] = 10;
+        counts[DropWhy::MeshBeingMade as usize] = 5;
+        assert_eq!(
+            dropped_text(counts, 10.0),
+            "skipped (LARP_SKIP_PIPELINES, skip=) 1.0, left out or refused (LARP_LEAVE_OUT, a shader that does not \
+             translate) 3.0, mesh pipeline being made (LARP_ASYNC_MESH) 0.5"
+        );
+        assert_eq!(dropped_text([0; DROP_WHYS], 10.0), "");
+    }
 }
