@@ -8,7 +8,7 @@ Fork de [cicicitroen/pascal-gtx10](https://github.com/cicicitroen/pascal-gtx10),
 
 **Paquet prêt à l'emploi** (larp 1.3.0 avec le son, le lanceur et le reste) : dans les [Releases de ce fork](../../releases), avec ses SHA-256. Il se pose sur larp 1.3.0 ; la page de la release donne le pas à pas. Fabriqué depuis `main` par `outils/paquet.ps1`, mesuré seulement sur une GTX 1080 Ti.
 
-Sans ce paquet, on part du pack d'origine ([pas à pas plus bas](#jouer-sans-rien-compiler)) et on y ajoute ce qu'on veut :
+Il s'installe en trois gestes : [pas à pas plus bas](#installer-pas-à-pas). Avec le pack d'origine, on peut aussi n'en prendre qu'une partie :
 - **Réglages conseillés seuls** ([plus bas](#réglages-conseillés-sur-gtx-1080-ti)) : `GTX10_OMBRES`, `LARP_REFLEX` et `LARP_ONE_QUEUE` marchent déjà avec le pack d'origine v1.2. Rien à compiler : ajouter les lignes à `config-gtx10.cmd` (le lanceur de ce fork les allume déjà).
 - **Lanceur** (manette, netteté) : remplacer `C:\Larp\Jouer-GTX10.cmd` par [`jeu/Jouer-GTX10.cmd`](jeu/Jouer-GTX10.cmd), puis supprimer `config-gtx10.cmd` pour que le lanceur repose ses questions.
 - **larp 1.3.0 et le reste** : compiler (`outils/compiler-larp.ps1`, `outils/compiler-meshemu.ps1`, voir [docs/COMPILER.md](docs/COMPILER.md)), puis remplacer `bin\larp.exe`, `bin\d3d12.dll` **et le dossier `bin\shader-replace`** (refait par la compilation dans `larp\target\shader-replace` : celui d'un autre exe fait refuser des programmes du jeu). `outils/paquet.ps1` rassemble le tout. Il faut Rust, les Build Tools C++ de Visual Studio et un DXC récent (Windows SDK 10.0.22621 ou plus ; un SDK plus ancien refuse le HLSL 2021 : poser alors `$env:DXC` vers un [DXC](https://github.com/microsoft/DirectXShaderCompiler/releases) récent). Au premier lancement, larp retraduit ses shaders (environ 7 min) ; les pipelines déjà compilés restent valides.
@@ -68,44 +68,42 @@ Retour à FSR 3.1 : supprimer le fichier de HelixSR et renommer `.amd.dll` en `.
 
 ---
 
-## Le pack d'origine
+## Sécurité
 
 > [!CAUTION]
-> **Sécurité : télécharge le pack uniquement depuis les [Releases du dépôt d'origine](https://github.com/cicicitroen/pascal-gtx10/releases)**, et larp uniquement depuis le lien donné dans ces releases. Vérifie les SHA-256 indiqués dans la release.
+> Télécharge ce paquet uniquement depuis les [Releases de ce fork](../../releases), le pack d'origine depuis [les siennes](https://github.com/cicicitroen/pascal-gtx10/releases), et larp depuis [ses releases](https://github.com/larpcity/larp/releases). Vérifie les SHA-256 indiqués dans la release.
 >
-> **N'exécute rien qui vienne d'une autre personne** si tu ne sais pas exactement ce que ça fait : scripts (`.ps1`, `.cmd`, `.bat`), `.exe`, `.dll` ou zips proposés dans une *Pull Request*, une *Issue*, un commentaire, un fork, Discord ou ailleurs, même s'ils disent « corriger » le pack ou viennent « de ma part ». Je ne demande jamais de lancer un script envoyé en commentaire ou en PR.
+> **N'exécute rien qui vienne d'une autre personne** si tu ne sais pas exactement ce que ça fait : scripts (`.ps1`, `.cmd`, `.bat`), `.exe`, `.dll` ou zips proposés dans une *Pull Request*, une *Issue*, un commentaire, un autre fork, Discord ou ailleurs, même s'ils disent « corriger » le pack.
 
 ## Cartes
 
-Testée chez moi sur une **GTX 1080 8 Go** : **15 à 22 img/s** en rendu 0.4 (768x432 remonté en 1920x1080 par FSR 3.1).
+Ce fork est mesuré sur une **GTX 1080 Ti** : **20 à 22 img/s** en ville, sortie 1920x1080, échelle `balanced`, réglages conseillés allumés. Le reste du tableau vient du [pack d'origine](https://github.com/cicicitroen/pascal-gtx10), avec sa version de larp.
 
 | Carte | État |
 |---|---|
-| GTX 1080 8 Go | testée |
-| GTX 1080 Ti | marche chez des joueurs (issue #3 : 22 à 30 img/s) |
-| GTX 1070 Ti | rendu correct à 15–23 img/s, mais plantage du pilote (`DEVICE_HUNG`) après 9 à 20 min chez un joueur (issue #4), en cours |
+| GTX 1080 8 Go | testée par le pack d'origine : 15 à 22 img/s en rendu 0.4 |
+| GTX 1080 Ti | **ce fork** : 20 à 22 img/s mesurés ; 22 à 30 img/s chez des joueurs du pack d'origine (son issue #3) |
+| GTX 1070 Ti | rendu correct à 15–23 img/s, mais plantage du pilote (`DEVICE_HUNG`) après 9 à 20 min chez un joueur (pack d'origine, issue #4) |
 | GTX 1070, Quadro P3000/P4000 et autres Pascal 6 Go et plus | pas testées : devrait marcher en théorie, sans garantie |
 | GTX 1060 6 Go | pas testée : peu probable (mémoire vidéo juste, image très lente) |
 | GTX 1060 3 Go, 1050 Ti, 1050 | ne marchera pas : le jeu occupe environ 5 Go de mémoire vidéo |
-
-Si tu essaies une autre carte, dis-le dans les *Issues* du dépôt (marche ou pas, img/s).
 
 > Rien du jeu n'est fourni ni modifié. Les pipelines (shaders compilés) ne sont pas partagés : ce sont des dérivés du jeu, propres à chaque carte et pilote. larp les compile au premier lancement.
 
 ## Prérequis
 
-- Windows 10 ou 11, 64 bits (testé sous Windows 11).
-- Une GTX 10 (voir le tableau), avec un pilote NVIDIA récent (testé : 581.80).
+- Windows 10 ou 11, 64 bits.
+- Une GTX 10 (voir le tableau), avec un pilote NVIDIA récent.
 - Processeur avec **AVX2** (exigé par le patch mesh, `d3d12.dll`).
-- Mémoire vive : testé avec 32 Go.
+- Mémoire vive : le pack d'origine est testé avec 32 Go.
 - Environ **8 Go libres** sur le disque de `C:\Larp` : larp et le pack (~0,5 Go), plus les pipelines compilés, qui grossissent en jouant (5 Go après plusieurs jours de jeu).
 - Le jeu, **d'origine** (l'exe que larp connaît, voir plus bas).
 - Rien d'autre à installer : les DLL Visual C++ sont dans le zip de larp.
 
-## Jouer (sans rien compiler)
+## Installer pas à pas
 
-1. Ouvrir la dernière version du pack dans les [**Releases**](https://github.com/cicicitroen/pascal-gtx10/releases) du dépôt d'origine : elle indique la version de larp à prendre, avec son lien. Télécharger ce zip de larp (`larp-v…-windows-FULL.zip`) et l'extraire dans `C:\` (le zip contient déjà un dossier `Larp` → `C:\Larp`). Un SSD de préférence (tests faits sur SSD) ; un autre lecteur que `C:` marche aussi (`D:\Larp`...).
-2. Télécharger le zip du pack (`GTX10-pack-v….zip`, même release) et l'extraire **dans `C:\Larp`** (remplacer les fichiers : `bin\larp.exe` est remplacé). Chaque pack ne va qu'avec la version de larp indiquée dans sa release.
+1. Télécharger `larp-v1.3.0-windows-FULL.zip` dans la [release v1.3.0 de larp](https://github.com/larpcity/larp/releases/tag/v1.3.0) et l'extraire dans `C:\` (le zip contient déjà un dossier `Larp` → `C:\Larp`). Un SSD de préférence ; un autre lecteur que `C:` marche aussi (`D:\Larp`...).
+2. Télécharger le paquet (`GTX10-pack-v1.3.0-1080ti.….zip`) dans les [**Releases de ce fork**](../../releases) et l'extraire **dans `C:\Larp`** (remplacer les fichiers : `bin\larp.exe`, `bin\d3d12.dll` et `bin\shader-replace` sont remplacés). Chaque paquet ne va qu'avec la version de larp indiquée dans sa release.
 3. Lancer **`Jouer-GTX10.cmd`**. Au premier lancement :
    - langue : **F**rançais (défaut) ou **E**nglish ;
    - dossier du jeu (celui qui contient `game_scarlett_master.exe`) : **ouvre-le dans l'Explorateur et fais-le glisser dans la fenêtre noire**, puis Entrée ;
@@ -117,7 +115,7 @@ Si tu essaies une autre carte, dis-le dans les *Issues* du dépôt (marche ou pa
 4. Premier lancement : larp compile environ 60 000 pipelines pour ta carte (compteur en haut de l'écran ; **de 30 min à 2 h 30**, une seule fois, puis après chaque mise à jour du pilote), puis écran « Sélecteur de profil » → Entrée. Les gels en jeu disparaissent une fois les décors vus.
    Pendant cette attente, 6 threads compilent ; en jeu, 2 seulement (au-delà, le pilote a planté). Si le premier lancement plante, mettre `GTX10_THREADS_MENU=2` dans `config-gtx10.cmd` et relancer : ce qui est déjà compilé est gardé.
 
-**Mise à jour depuis une version précédente du pack** : renommer l'ancien dossier (`C:\Larp` → `C:\Larp-old`), refaire les étapes 1 et 2 avec les nouveaux zips, puis recopier de l'ancien dossier `data\` (sauvegardes et réglages), `config-gtx10.cmd` et `ambient-live.txt`. Si la version de larp a changé, les pipelines sont recompilés une fois. Sous **Windows 10**, la v1.0 ne démarrait pas ou plantait à l’entrée en jeu (« a host command list did not close ») : corrigé depuis la v1.1 (testé avec l’Agility SDK de larp, pas encore confirmé par un joueur sous Windows 10). Si vous aviez mis `LARP_D3D12_DEBUG=1` pour contourner, retirez-le : il coûte des img/s.
+**Mise à jour depuis le pack d'origine ou un paquet précédent** : renommer l'ancien dossier (`C:\Larp` → `C:\Larp-old`), refaire les étapes 1 et 2 avec les nouveaux zips, puis recopier de l'ancien dossier `data\` (sauvegardes et réglages), `config-gtx10.cmd` et `ambient-live.txt`. Si la version de larp a changé, les pipelines sont recompilés une fois. Si `LARP_D3D12_DEBUG=1` traîne dans `config-gtx10.cmd`, le retirer : il coûte des img/s.
 
 **Manette** : répondre **M** à la question « Commandes » ; déjà configuré, mettre `set "GTX10_MANETTE=1"` dans `config-gtx10.cmd` (la ligne manque dans les configurations faites avant : l'ajouter). Les boutons de la manette s'affichent alors à l'écran (Xbox, ou PlayStation avec `SDL3.dll`) ; le clavier marche toujours. Manette PlayStation (DualShock 4 / DualSense) : ajouter `SDL3.dll` ([SDL 3](https://github.com/libsdl-org/SDL/releases), licence zlib) dans `bin\`. Manette Xbox : rien d'autre à faire.
 
@@ -143,11 +141,11 @@ Modifiables dans `controls-azerty.ini` / `controls-qwerty.ini` ou en jeu (F10 > 
 
 | Fichier | Rôle |
 |---|---|
-| `bin\larp.exe` | larp + patch GTX10 (sources : [`larp/`](larp), 2e commit) |
+| `bin\larp.exe` | larp 1.3.0 + patch GTX10 + ajouts de ce fork (sources : [`larp/`](larp)) |
 | `bin\shader-replace\` | shaders de remplacement de larp compilés avec le patch (ceux du zip larp d'origine ne vont qu'avec son exe) |
 | `bin\d3d12.dll`, `bin\meshemu\` | patch mesh shaders (sources : [`meshemu/`](meshemu)) |
 | `bin\fsr\` | AMD FSR 3.1 à la place du FSR4 du jeu (image noire sinon) |
-| `Jouer-GTX10.cmd` | lanceur : carte, clavier, langue, programmes écartés, réglages |
+| `Jouer-GTX10.cmd` | lanceur : carte, clavier, langue, manette, programmes écartés, réglages conseillés allumés |
 | `settings-gtx10.ini` | réglages graphiques conseillés, posés au premier lancement |
 | `ambient-live-defaut.txt` | réglages de lumière validés |
 
@@ -163,4 +161,4 @@ Voir [docs/COMPILER.md](docs/COMPILER.md). En bref : Rust + VS Build Tools + Win
 
 ## Licences
 
-larp et meshemu : GPL-3.0 ([larp/LICENSE](larp/LICENSE), [meshemu/LICENSE](meshemu/LICENSE)). Le pack (lanceur, scripts, docs) : GPL-3.0 aussi. FSR 3.1 : licence AMD. Projets dont on a repris des idées ou du code : larp, VIctory-Hydra (lumière de substitution), AMRIATO (liste des programmes mesh écartés), meshemu (JamieTheAnything), darner-nomesh-patch (option des ombres lointaines, GPL-3.0).
+larp et meshemu : GPL-3.0 ([larp/LICENSE](larp/LICENSE), [meshemu/LICENSE](meshemu/LICENSE)). Le pack (lanceur, scripts, docs) : GPL-3.0 aussi. FSR 3.1 : licence AMD. Projets dont on a repris des idées ou du code : larp, VIctory-Hydra (lumière de substitution), AMRIATO (liste des programmes mesh écartés), meshemu (JamieTheAnything), darner-nomesh-patch (option des ombres lointaines, GPL-3.0). Ce fork reprend aussi des réglages et correctifs de VODKA, d'opex, de ReVIctory et de PR de larp : sources dans [docs/NOTES.md](docs/NOTES.md).
