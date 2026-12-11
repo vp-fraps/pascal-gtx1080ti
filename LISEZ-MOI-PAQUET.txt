@@ -1,18 +1,25 @@
-Pack GTX10 pour larp - cartes NVIDIA GTX 10 (Pascal)
-====================================================
+Pack GTX10 pour larp - version GTX 1080 Ti (fork)
+=================================================
 (English: README-GTX10.txt)
 
+Ce paquet vient du fork https://github.com/vp-fraps/pascal-gtx1080ti, pas du pack d'origine
+(https://github.com/cicicitroen/pascal-gtx10). Il va avec larp 1.3.0 (le pack d'origine v1.2 va avec 1.2.6).
+En plus du pack d'origine : son contre les gresillements (actif), lanceur avec manette et nettete de FSR
+(GTX10_NETTETE), densite de la foule et de la circulation dans F10. Detail : README du fork.
+
 Cartes
-- Testee seulement sur une GTX 1080 8 Go : 15 a 22 img/s.
-- GTX 1080 Ti, 1070 Ti, 1070 : devrait marcher en theorie, sans garantie.
+- Mesure sur une GTX 1080 Ti : environ 20 img/s en ville (sortie 1920x1080, echelle balanced),
+  22 avec les reglages conseilles plus bas.
+- Pack d'origine teste sur une GTX 1080 8 Go : 15 a 22 img/s.
+- GTX 1070 Ti, 1070 : devrait marcher en theorie, sans garantie.
 - GTX 1060 6 Go : peu probable. GTX 1060 3 Go, 1050 Ti, 1050 : ne marchera pas
   (le jeu occupe environ 5 Go de memoire video).
 
 Installation (guide pas a pas : GUIDE.md sur la page du pack)
-1. Telecharger le zip larp-v...-windows-FULL.zip de la version de larp indiquee dans la release du pack (lien dedans)
+1. Telecharger larp-v1.3.0-windows-FULL.zip (https://github.com/larpcity/larp/releases/tag/v1.3.0)
    et l'extraire dans C:\ (il contient deja un dossier Larp -> C:\Larp). Un SSD de preference (tests faits
    sur SSD) ; un autre lecteur marche aussi (D:\Larp... : remplacer C: par sa lettre dans la suite).
-2. Extraire ce zip DANS C:\Larp (remplacer les fichiers : bin\larp.exe et bin\shader-replace sont remplaces).
+2. Extraire ce zip DANS C:\Larp (remplacer les fichiers : bin\larp.exe, bin\d3d12.dll et bin\shader-replace sont remplaces).
 3. Lancer Jouer-GTX10.cmd. Au premier lancement il demande :
    - la langue : F = francais (defaut), E = english ;
    - le dossier du jeu (celui qui contient game_scarlett_master.exe) : l'ouvrir dans l'Explorateur et le
@@ -39,12 +46,16 @@ En jeu
 - ambient-live.txt : reglages de la lumiere, pris en compte sans relancer (voir docs\REGLAGES.md du depot).
 - Pour quitter : fermer la fenetre du jeu.
 
-Attendu sur une GTX 1080 : 15 a 22 img/s en rendu 0.4 (768x432 remonte en 1920x1080 par FSR 3.1).
-Option : la ligne set "GTX10_OMBRES=far" dans config-gtx10.cmd donne ~3 % d'img/s de plus (les ombres du
-soleil au loin perdent les objets en mesh).
+Reglages conseilles sur GTX 1080 Ti : ajouter ces lignes dans config-gtx10.cmd (+10 % d'img/s ensemble,
+mesures avec ce paquet) :
+  set "GTX10_OMBRES=far"     +6 a 8 % (les ombres du soleil au loin perdent les objets en mesh)
+  set "LARP_REFLEX=off"      +5 %
+  set "LARP_ONE_QUEUE=1"     +4 a 5 %
+Echelle conseillee : balanced (F10 > Picture). Plus bas, on gagne peu.
 Prerequis : Windows 10/11 64 bits, pilote NVIDIA recent (teste : 581.80), processeur avec AVX2
-(d3d12.dll), 32 Go de RAM testes, environ 8 Go libres sur le disque (les pipelines grossissent en jouant).
+(d3d12.dll), 32 Go de RAM testes (pack d'origine), environ 8 Go libres sur le disque (les pipelines grossissent en jouant).
 
-Sources, scripts de compilation et methode de test : https://github.com/cicicitroen/pascal-gtx10
+Sources, scripts de compilation et mesures : https://github.com/vp-fraps/pascal-gtx1080ti
+(fork de https://github.com/cicicitroen/pascal-gtx10)
 Licences : larp et meshemu sont sous GPL-3.0 (LICENSE-larp.txt, bin\meshemu\LICENSE) ;
 FSR 3.1 : licence AMD (bin\fsr\license.md) ; DXC : bin\meshemu\tools\dxc-licenses.
