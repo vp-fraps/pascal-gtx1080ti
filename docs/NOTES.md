@@ -232,6 +232,39 @@ Branche `larp-1.3.0` : base stable, le patch GTX10 seul (aucune correction du so
 - Tests : `larp-formats` 53 réussis ; `larp-hle` 311 réussis (avec `--features larp-shader/host`) ; `larp-shader` 55 réussis hors tests sur la carte (`--skip gpu`). Les tests `gpu` de `larp-shader` plantent (accès mémoire) au premier programme mesh : probablement la carte sans mesh shaders, rien à voir avec le portage. Deux défauts du patch lui-même, déjà là sur `main`, laissés tels quels : sans `--features larp-shader/host`, `larp-gpu` ne compile pas hors de l'exe (`cannot find host in emit`, choix de la carte) ; ses tests ne compilent pas (`missing field ambient` dans un test de `make.rs`).
 - Reste : l'essai en jeu (avec l'accord du joueur). Le format de clé du cache change en 1.3.0 : refaire le cache de pipelines (~26 min avec `Jouer-GTX10.cmd precompile`, mesuré sur 1.3.1-rc.3).
 
+## larp 1.3.1 + patch GTX10 : portage (11-12/12)
+
+Base du futur zip v1.1. Branche `larp-1.3.1` (l'ancienne, sur 1.3.1-rc.3 avec les corrections du son, reste dans son historique : `72a394f` est gardé comme parent, sans force-push).
+
+- `larp-1.3.1-origine` = `6c2df83` : sources de larp **v1.3.1** telles quelles (commit amont `01a5913403c7`, `release/v1.3.1`, 11/12). Deux parents, `0d2d79d` (1.3.1-rc.3 d'origine) et `3365aa9` (1.3.0 d'origine), pour que les fusions suivantes voient ce qui vient de l'amont. Mêmes deux écarts qu'aux imports précédents : `issue-triage.yml` en LF, `check-d3d12ma-gnu.sh` sans bit d'exécution.
+- Fusion de `essai-f10-ombres` (`20940a9` : patch GTX10, meshemu, reprises VODKA et autres forks, passes de shaders, gel 7e version, ligne F10) : **29 fichiers en conflit**, les deux côtés gardés presque partout (`draw.rs` : `recycled_clean` de la 1.3.1 et `corner` du patch ; `settings.rs` des deux crates : cibles F10 de la 1.3.1 et du pack ; `planes.rs` : 5 constantes, `bar_u_scale` puis l'épaule d'exposition ; `RUNTIME_ONLY` à 31 noms ; tests des deux côtés dans `cardmem.rs`, `console_insn.rs`, `bitcode.rs`, `by_hash/code.rs`). `lower.rs` n'a pas eu de conflit. Les 11 fichiers `larp/locales/*.json` : clés de la 1.3.1 puis `far_shadows` du pack.
+- Puis fusion de `main` (lanceur, README, meshemu lite) : un conflit, `Jouer-GTX10.cmd`, les deux côtés gardés.
+
+### Ce que la 1.3.1 rend inutile (retiré de notre côté)
+- **Attente des fences** (reprise de VODKA) : la 1.3.1 a la sienne (#4477, active par défaut, `LARP_OPT_FENCE_WAIT=0` la coupe). Notre détour est retiré ; disparaissent `LARP_FENCE_WAIT_MS` et la clé en direct `fencewait`.
+- **`LARP_SHADER_CFG`** : la simplification du flot de contrôle (#3758) est dans la 1.3.1, active par défaut. `opt.rs` est celui de la 1.3.1, plus la passe des losanges de VODKA (`LARP_SHADER_DIAMONDS`, toujours coupée par défaut).
+- **#4219** (`State::clear` sauté sur une liste recyclée intacte) : on l'avait écarté car il heurtait #3863 ; dans la 1.3.1, `with_state_raw` passe maintenant d'abord par `thin::for_external` (#3863). Combinaison neuve avec `LARP_DEFER_LISTS=1` (coupé par défaut, allumé dans la config de l'essai) : premier suspect en cas de plantage.
+- **#4434** (shaders rendus par un fil de compilation) : appliqué aussi aux fils que le patch met en pause (`Queue::done` quand ils se garent).
+- Restent à nous, absents de la 1.3.1 : #5478, #5497, #1485, #5559, #3130, #5522, #5538, #5573, #5556, #5507, #3035, #2606.
+
+### Vérifié
+- Corrections NVIDIA **#433/#2811** (`USER_ZERO`, actif sur 0x10de dans les étages graphiques, donc Pascal) et **#432** (ombres en escalier) : présentes et actives sur GTX 10. Les paires de lanes à 32 suivent `set_host_max_wave`, 32 sur Pascal.
+- **`LARP_RESIDENCY_ALIAS_POOL`** : actif par défaut, n'agit que sous 10 Gio de budget (GTX 1070, 1080) ; sans effet sur une 1080 Ti (11 Go).
+- **Lanceur** : la 1.3.1 remplace `launch.ps1` et lit `Larp\user.ps1`, mais ce sont les scripts de la version qui les lisent, pas `larp.exe`. `Jouer-GTX10.cmd` lance `bin\larp.exe run … --console series-s --execute` avec ses variables : options et `LARP_PRELOAD` (precompile) toujours là en 1.3.1. Deux retouches : `LARP_SHADOW_FAR_EVERY` posé directement dans `config-gtx10.cmd` n'est plus effacé (le lanceur de `essai-1112` le remettait à vide) et le gel suit ce réglage ; `GTX10_FEUILLES=1` (installé à la main dans le dossier d'essai le 11/12) entre dans le dépôt.
+- **Shaders de remplacement** : `larp/shaders/replace` est le même en 1.3.0, 1.3.1 et chez nous (86 `.hlsl`). Aucun en 16 bits (`float16_t`/`min16float` absents ; `build.rs` compile en `-HV 2021` sans `-enable-16bit-types`) : rien à retirer pour Pascal. Les 157 fichiers produits sont identiques octet pour octet à ceux du dossier d'essai.
+- **Gel des ombres lointaines** : il lit les constantes des cascades dans `State::list_entry` (`descriptor::view` → `shadowfreeze::seen`) et les réécrit par `watch::our_write` + `host::write_mapped` (qui rend maintenant un booléen, ignoré : même effet). La 1.3.1 ne touche ni `list_entry` ni les tables. Les blocs reconnus (480/656 octets, mot 30 = 0,5) sont écrits par le processeur du jeu, pas par les shaders traduits : la nouvelle traduction (CFG, #3883) ne les change pas. Risque faible ; à confirmer en jeu.
+
+### Compilation et tests
+- `compiler-larp.ps1` (x86-64-v2, DXC de `C:\Dev\outils\dxc`) : 8,4 min, sans erreur. `larp.exe` MD5 `3f2fb07572a9ad333cb566405d662bed` (17,4 Mo).
+- Tests réussis : `larp-core` 46, `larp-game` 75, `larp-gpu` 625 (dont gel, ombres lointaines, atlas), `larp-hle` 437 (dont menu F10 `far_shadows`), `larp-shader` 108 + intégration (`--skip gpu`), `larp-loader` 34, `larp-formats`. Les tests de `larp-shader` plantent avec le `dxil.dll` du Windows SDK : poser `LARP_DXIL=C:\Dev\outils\dxc\bin\x64\dxil.dll`. `larp-hle` se teste avec les quatre crates ensemble (`--features larp-shader/host`).
+- Le cache est retraduit en entier au premier lancement : `Jouer-GTX10.cmd precompile`, 26 min au moins.
+
+### Reporter le gel 8 (branche `essai-gel8`)
+Quand ses commits sur `shadowfreeze.rs` sont validés : `git cherry-pick <commits>` sur `larp-1.3.1` (ou `git merge essai-gel8` si la branche ne porte que ça au-dessus de `20940a9`). `shadowfreeze.rs` est identique entre `20940a9` et `larp-1.3.1` : pas de conflit attendu, sauf s'il touche `draw.rs` (`list_entry`, `State::clear`, où la 1.3.1 a ajouté `recycled_clean`) ou `watch.rs`/`host.rs` (`write_mapped` rend un booléen). Puis recompiler et `cargo test -p larp-gpu shadowfreeze`.
+
+### Reste avant le zip v1.1
+L'essai en jeu (precompile, ombres lointaines, img/s face à l'exe F10, une heure de jeu) ; le gel 8 s'il est validé ; meshemu lite compilé si on le publie ; README et notes de version.
+
 ## larp 1.3.0 et 1.3.1-rc.3 : ce que le pack y gagnerait (lu le 10/12, rien de mesuré)
 
 Le pack est bâti sur larp 1.2.6-rc.1 (commit amont `6e1c82a2`). Depuis : 87 commits jusqu'à `v1.3.1-rc.3` (9/12, encore en test). Ce qui touche un joueur du pack :

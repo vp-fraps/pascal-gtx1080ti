@@ -31,3 +31,4 @@ D:\uSeRs\Example
 C:\Users\Smith,Jane
 C:\Users\me
 D:\Users\Somebody
+/home/private

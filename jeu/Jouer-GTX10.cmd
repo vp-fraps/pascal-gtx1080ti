@@ -51,6 +51,8 @@ rem Sortie 1920x1080 : jamais 1280x720 (le FSR4 du jeu exige 1920x1080 et le jeu
 set "LARP_RESOLUTION=1920x1080"
 rem 34 programmes mesh les plus lourds ecartes (arbres, traces, leurs ombres restent).
 set "LARP_LEAVE_OUT=731a39171b568298,0689ff63c4110813,0bd4d80ad23b106b,0f50af1be3633c5d,0f879447719307b5,1b452f915a65af31,1da5c48360826443,1fa93fcea4869fa8,21bd00836e1dfae5,2261729d62078bd2,2eae3bf926b79044,42b6510162772158,43f1eb1e02831859,45f081396c2c59ba,5611868d96681884,65f77591e75b781c,66516eaaae261850,89a622617919c92a,93b71ecaee341239,969b0dc13fe4d6a0,99f5de5ca3f68845,adc5c689b0552cc2,b70dfc8aaa0649f6,cf9a75aeef0b1088,d1851dbae229da40,d62bc405f614313a,d9b6b0349db3f236,e448056c76f7cba9,e4bb2bfc0f37588a,f607be37ee4fba77,f9c79a2d484bd75a,fca4fd326dbece4d,fcb7cd662bb7c0fb,ff2afa5e9a460ff0"
+rem GTX10_FEUILLES=1 dans config-gtx10.cmd : garde ces programmes (feuillages des arbres...), au prix d'img/s ; compiles en jouant la 1re fois.
+if "%GTX10_FEUILLES%"=="1" set "LARP_LEAVE_OUT="
 rem Upscaler FSR 3.1 d'AMD (bin\fsr) a la place du FSR4 du jeu (image noire). Echelle : F10 > Image > Upscaler mode.
 set "LARP_FSR_PATH=%LARP_ROOT%\bin\fsr"
 set "LARP_UPSCALER=fsr"
@@ -90,10 +92,11 @@ if /i "%GTX10_OMBRES%"=="off" set "GTX10_OMBRES="
 set "LARP_SKIP_SHADOW_MESH=%GTX10_OMBRES%"
 rem Ombres lointaines redessinees une image sur N seulement (2 ou 3), celles de l'image d'avant gardees entre deux.
 rem Coupe par defaut ; GTX10_OMBRES_RYTHME=2 dans config-gtx10.cmd ("3,keep=1" : a partir de la 2e cascade).
-set "LARP_SHADOW_FAR_EVERY=%GTX10_OMBRES_RYTHME%"
+rem LARP_SHADOW_FAR_EVERY pose directement dans config-gtx10.cmd reste valable (il n'est plus efface).
+if defined GTX10_OMBRES_RYTHME set "LARP_SHADOW_FAR_EVERY=%GTX10_OMBRES_RYTHME%"
 rem Avec un rythme, le gel des ombres lointaines (7e version, valide en jeu le 11/12) suit l'atlas : sans lui elles clignotent.
 rem LARP_SHADOW_FAR_FREEZE=0 dans config-gtx10.cmd pour le couper. Le menu F10 > Ombres lointaines fait de meme, en direct.
-if defined GTX10_OMBRES_RYTHME if not defined LARP_SHADOW_FAR_FREEZE set "LARP_SHADOW_FAR_FREEZE=1"
+if defined LARP_SHADOW_FAR_EVERY if not defined LARP_SHADOW_FAR_FREEZE set "LARP_SHADOW_FAR_FREEZE=1"
 rem NVIDIA Reflex coupe : +5 %%. LARP_REFLEX=on dans config-gtx10.cmd pour le remettre.
 if not defined LARP_REFLEX set "LARP_REFLEX=off"
 rem Une seule file de commandes pour la carte : +4 a 5 %%. LARP_ONE_QUEUE=0 dans config-gtx10.cmd pour revenir.
