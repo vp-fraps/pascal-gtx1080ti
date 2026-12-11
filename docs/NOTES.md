@@ -156,6 +156,49 @@ Ombres du soleil à 0.58, 60 s chacune, même vue (signature `10-2-13-6`, à ±1
 - `far` : +5 % à 0.58 (+6 à 7 % en natif). `keep=1` et `all` enlèvent encore 200 à 350 draws sans rien gagner : inutile d'aller plus loin que `far`.
 - Un essai `far` de plus a chargé avec une autre vue (signature `12-7-14-4`) : 21,0 img/s, non comparable. Toujours vérifier la signature.
 
+## Campagne de nuit (10–11/12, « balanced » 0.58)
+
+89 lancements de 23 h 59 à 7 h 12, sans personne au clavier. Pour chaque essai : même sauvegarde (parking d'une supérette, de jour), clés de l'essai posées, jeu lancé, 30 s de pose puis 60 s de lignes « fps » du journal, capture, fermeture. Référence = le pack seul (sans `GTX10_OMBRES`), refaite tous les 4 à 5 essais ; chaque essai est comparé à la moyenne des deux références qui l'encadrent. Sortie 1920x1080, `upscaler_mode = balanced` sauf mention, filtrage des textures du profil NVIDIA en « haute performance » pendant toute la nuit.
+
+**Le bruit** : les références d'une même série vont de 19,4 à 20,1 img/s à 0.58, mais de 22,9 à 25,4 à 0.4. Le nombre de draws change à chaque chargement (4 000 à 4 900, selon les voitures garées) et l'img/s le suit, la carte étant le plafond (90 à 100 % occupée). La colonne « à draws égaux » compare img/s × draws : elle sépare l'effet du réglage de celui de la scène, sauf pour un réglage qui enlève des draws par nature (ombres). Un seul essai par réglage, sauf mention : un écart de moins de 4 % n'est pas un résultat.
+
+| Réglage | Gain | À draws égaux | Image (captures) | Remarque |
+|---|---|---|---|---|
+| `GTX10_OMBRES=far` | **+7,6 % / +5,7 %** (2 séries) | (enlève 500 à 600 draws) | rien de visible | confirme les +5 à 7 % du 10/12 |
+| échelle 0.5 (`upscaler_mode = performance`) | **+9,2 % / +7,2 %** | +4,1 / +3,2 % | plus douce, sans défaut | |
+| échelle 0.5 + `GTX10_NETTETE=0.2` + `texture_level_bias=0.5` | **+12,3 % / +11,4 %** | +10,1 / +14,6 % | plus douce, sans défaut | la netteté et les textures seules ne gagnent rien à 0.58 |
+| `LARP_REFLEX=off` | +4,8 % (0.58) ; −0,6 % (0.4) | +8,3 / +6,3 % | — | |
+| `LARP_ONE_QUEUE=1` | +4,9 % (0.58) ; +4,2 % (0.4) | −1,8 / +1,9 % | — | même signe deux fois |
+| `LARP_HOST_FLOAT=1` (branche `shaders`) | +5,9 % ; chauffe +5,7 % | +5,3 % | rien de visible | cache à part ; l'exe de la branche a un p99 de 83 à 94 ms (55 à 60 ms ailleurs), même sans réglage |
+| `LARP_SHADER_CFG=1`, `LARP_SHADER_RAW_LOADS=1` | +0,6 %, +0,9 % | +2,3, +3,7 % | — | dans le bruit |
+| meshemu « lite » (`MESHEMU_CORNER_SET=lite`) | +1,5 % / +0,7 % | −0,5 / +3,3 % | identique (validé au rendu) | dans le bruit |
+| les 9 passes de la PR #4576 (`GTX10_SAUTER_PLUS`) | +0,8 % / +4,6 % | 0,0 / +2,8 % | de jour rien ; une lampe d'intérieur éblouit la nuit (à vérifier) | séparées (RT lointain, irradiance, sondes) : −1 à −3,5 % |
+| `LARP_KEEP_EMPTY_HEAPS=1`, `LARP_TILES_BARRIER=1`, `LARP_REFLEX=boost` | +1,8 %, +0,1 %, −1,5 % | | — | rien |
+| menu : `bvh_quality = high`, lot « jeu » (véhicules, eau, volumétrie…), densité foule et circulation 50 %, `texture_level_bias=0.5`, netteté 0.2, ombres alpha / RT / eau / arbres au plus bas, 20 img/s imposés | −2,1 à +3,4 % | | — | rien ne sort du bruit |
+
+Réglages du processeur, à 0.4 (série la plus bruitée, ±5 %) :
+
+| Réglage | Gain | À draws égaux |
+|---|---|---|
+| `LARP_DESCRIPTOR_STRIPES=1` | +7,3 % | +6,2 % |
+| `LARP_TEXTURE_AT_CACHE=1` | +8,3 % | +4,1 % |
+| `LARP_AUDIO_ASYNC=0` | +9,0 % | +5,1 % |
+| `LARP_SUBMIT_AHEAD=1` | +5,2 % | +1,0 % |
+| `LARP_ONE_LOCK_BIND=1` | +3,6 % | −0,5 % |
+| `LARP_COPY_MEMO=1`, `LARP_MIPS_TRIM_ONCE=1`, `LARP_SCRATCH_REUSE=1`, `LARP_OPT_FENCE_WAIT=0`, `GTX10_BYTE_VIEWS=0`, `LARP_REFLEX_SLEEP=0`, `LARP_DENORMALS=keep` | −2,0 à +2,8 % | |
+| `LARP_D3D12_BACKGROUND_OFF=1` | −3,4 % | −4,6 % |
+| `LARP_SPLIT_LATE=1` | −2,4 % (p99 67 ms) | −4,3 % |
+| `LARP_DEFER_LISTS=1` / `auto` | −1,5 % / −5,6 % | −3,6 / −1,2 % |
+| `LARP_OPT_FEED_UNLOCKED=1` (tas en 8 morceaux) | −7,0 % | −4,4 % |
+| `LARP_PATCH_CLZERO=0` + `LARP_PATCH_WAITS=0` | −7,5 % (p99 76 ms) | −10,2 % |
+
+- À 0.58, tous ces réglages ensemble (avec ombres, Reflex, une file, tas vides) : +10 à +13 % selon la référence, mais à draws égaux pas plus que les mêmes sans eux (+2 à +5 %) : **rien de mesurable quand la carte est le plafond**. Leur place est en ville, en roulant, où le processeur compte : à rejuger là. Les trois du haut sont à refaire avant d'en conclure quoi que ce soit ; `LARP_AUDIO_ASYNC=0` est à juger aussi à l'oreille.
+- Ensembles : « tout » (y compris `SPLIT_LATE` et `SUBMIT_AHEAD`) +11,3 % ; « tout prudent » (sans eux) +5,7 % ; ombres + Reflex + une file + tas vides + échelle 0.5 douce : **+12,6 à +15,4 %** (22,4 img/s, contre 18,9 à 19,9 pour les références de la série).
+- **Plantages : aucun** sur les 92 lancements (4 min chacun, à l'arrêt). Le seul de la soirée reste une partie de 7 min en « tout » (« device removed » après 12 envois d'avance) : `SPLIT_LATE` et `SUBMIT_AHEAD` restent suspects et hors des réglages conseillés.
+- Captures prises à l'écran principal ; celles d'avant 1 h 52 montrent le bureau (la fenêtre du jeu n'a pas été déplacée), refaites dans la dernière série pour les réglages qui touchent l'image.
+
+Réglages conseillés à l'issue de la nuit : `GTX10_OMBRES=far`, `LARP_REFLEX=off`, `LARP_ONE_QUEUE=1` (meshemu « lite » au choix, neutre) ; en option, l'échelle 0.5 avec netteté 0.2 et textures, pour qui accepte une image plus douce.
+
 ## larp 1.3.0 + patch GTX10 : portage (10/12)
 
 Branche `larp-1.3.0` : base stable, le patch GTX10 seul (aucune correction du son, pas de ligne de mesure du décodeur XMA).
