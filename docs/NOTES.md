@@ -495,6 +495,26 @@ Toutes ces PR sont sous licence GPL-3.0-or-later, comme larp.
   - **Ce qui n'est pas prouvé** : aucun essai en jeu de cette version (le joueur jouait). Les deux causes sont établies sur les données et la correction rejoue les octets de la capture, mais seul le journal d'une séance dira s'il reste autre chose. L'aspect « granuleux » n'a pas de cause établie : une ombre tramée sur toute une façade est ce que donne une profondeur décalée, donc peut-être le même défaut. Restent, par nature du rythme : les ombres de ce qui bouge n'avancent qu'une image sur 3 dans les cascades lointaines.
   - **Si le journal est propre (B, U, V, G à 0, X à 0,67) et que l'écran bascule encore**, la cause est hors du gel (le rythme lui-même : effacement et dessins d'une cellule décidés dans deux listes), et l'idée s'arrête là.
   - Exe : `C:\Dev\essai-gel7\larp.exe` (MD5 `d0e445acdd285e3e1d53e6678368363a`), `shader-replace` identique.
+- **Gel7 validé en jeu le 11/12 au soir.** Il devient le choix par défaut du pack v1.1.
+
+### Ligne « Ombres lointaines » du menu F10 (branche `essai-f10-ombres`)
+
+- **Les trois choix, tous en direct** (en cours de partie, sans redémarrer) :
+  - **complètes** (`full` dans le fichier) : cascades lointaines dessinées à chaque image, comme larp sans réglage ;
+  - **une image sur trois** (`one in three`) : `LARP_SHADOW_FAR_EVERY=3` avec le gel 7 (`LARP_SHADOW_FAR_FREEZE=1`) ;
+  - **allégées** (`light`) : `LARP_SKIP_SHADOW_MESH=far`, aucun objet mesh dans les 2 cascades lointaines.
+- **Défaut** : ce que disent les variables d'environnement au lancement (celles du lanceur), comme avant. Le menu affiche « défaut (une image sur trois) » si elles valent l'un des trois choix.
+- **Où le choix est gardé** : `settings.ini` du jeu (dossier de données de larp, à côté des autres lignes du menu), clé `far_shadows`. **Différence avec les autres lignes** : ailleurs, une variable d'environnement passe avant le fichier. Ici, c'est l'inverse : un choix fait dans le menu passe avant les variables du lanceur, sinon le lanceur l'écraserait à chaque partie. Remettre la ligne sur « défaut » rend la main au lanceur.
+- **Comment le changement se fait** (`larp-gpu/src/farshadows.rs`) :
+  - les trois lectures « une fois au lancement » (`far_every`, `far_shadow_keep`, `shadowfreeze::first_far`) lisent maintenant le choix de l'image en cours d'enregistrement (`draw::recorded_frame`) ;
+  - un choix fait pendant l'image N vaut à partir de N+1 ; les listes de N ou d'avant, traduites plus tard par nos fils (`LARP_DEFER_LISTS`), gardent l'ancien choix. Aucune image ne mêle deux choix (effacement, dessins lointains et gel décidés ensemble) ;
+  - chaque changement de ce qui est fait augmente une génération. L'atlas vu sous une génération plus ancienne repart de zéro (`Atlas::under`) : ses cascades lointaines sont dessinées tout de suite. Le gel oublie les dessins « sur la carte », les cellules proches et les vues de lecteurs (`shadowfreeze::renew`) : pendant les images complètes ou allégées, il ne voyait rien, et son état ne disait plus ce que tient l'atlas ;
+  - passer du défaut du lanceur à « une image sur trois » (la même chose) ne change pas la génération : l'atlas garde son rythme ;
+  - huit images après un changement, le choix est figé (chemin rapide : lecture d'un seul mot atomique par vue de constantes liée).
+- **Tests** (tous verts, `larp-core`, `larp-game`, `larp-hle`, `larp-gpu`) : `farshadows::tests` (6 : le changement vaut à l'image suivante, même chose redemandée sans nouvelle génération, deux changements dans la même image, fin du changement à 8 images, variables du lanceur = choix du menu), `draw::far_every_tests::an_atlas_seen_under_another_choice_starts_anew`, `shadowfreeze::tests::a_new_choice_forgets_the_drawings_of_the_last`, `settings::tests::far_shadows_changes_at_once_and_reads_its_words`. Les tests existants du gel (15) et de l'atlas restent verts.
+- **Textes** : `larp/locales/*.json` (11 langues ; le test de `larp-core` exige chaque clé partout). FR : « Ombres lointaines », « complètes », « une image sur trois », « allégées », « défaut (celui du lanceur) ».
+- **Exe** : `C:\Dev\essai-f10-ombres\larp.exe` (MD5 `f6eb98bf75afe281a7eea39cbbc8e2ee`), `shader-replace` identique à celui de `essai-gel7`.
+- **Non essayé en jeu.** À vérifier : passer d'un choix à l'autre en roulant (aucune image noire ni ombre fausse au moment du changement, sinon une seule image), puis la ligne du journal `shadows: far shadows … from frame …`.
 
 ### Shaders fp16
 

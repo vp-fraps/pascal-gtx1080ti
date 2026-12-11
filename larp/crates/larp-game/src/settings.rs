@@ -69,6 +69,10 @@ pub enum Target {
     CrowdDensity,
     /// Cars on the roads and parked, the same way: 0 to 1.5.
     TrafficDensity,
+    /// The sun's far shadow cascades (`larp_gpu::farshadows`): 0 drawn every
+    /// frame, 1 one frame in three with their constants frozen in between,
+    /// 2 without mesh draws; left at default, the environment's variables.
+    FarShadows,
 }
 
 impl Target {
@@ -92,6 +96,7 @@ impl Target {
             Target::Language => Some("auto"),
             Target::FirstPerson => Some("off"),
             Target::CrowdDensity | Target::TrafficDensity => Some("100%"),
+            Target::FarShadows => Some("the launcher's variables"),
         }
     }
 
@@ -114,6 +119,7 @@ impl Target {
             | Target::FirstPerson
             | Target::CrowdDensity
             | Target::TrafficDensity
+            | Target::FarShadows
             | Target::Language => false,
         }
     }
@@ -505,6 +511,16 @@ pub const SETTINGS: &[Setting] = &[
         choices: DENSITY,
         when: When::Now,
         env: Some("LARP_TRAFFIC_DENSITY"),
+    },
+    Setting {
+        key: "far_shadows",
+        page: Page::Picture,
+        label: "Far shadows",
+        about: "The sun's far shadows, changed while playing. Full: drawn every frame. One in three: the two far cascades drawn one frame in three and held in between (faster; far shadows of what moves step). Light: objects cast no shadow in the two far cascades (fastest; seen 5 to 25 m ahead). Default: as the launcher's variables say (LARP_SHADOW_FAR_EVERY with LARP_SHADOW_FAR_FREEZE, LARP_SKIP_SHADOW_MESH), full without them; a choice here wins over them.",
+        target: Target::FarShadows,
+        choices: &[c("full", 0.0), c("one in three", 1.0), c("light", 2.0)],
+        when: When::Now,
+        env: None,
     },
     Setting {
         key: "scaling_mode",
