@@ -37,7 +37,7 @@ Tout est dans la branche `main`. Ce qui est neuf par rapport au pack d'origine e
 
 ## Réglages conseillés sur GTX 1080 Ti
 
-**Allumés par défaut** par le lanceur de ce fork (depuis le paquet `1080ti.2`) ; pour en couper un, dans `config-gtx10.cmd` : `GTX10_OMBRES=off`, `LARP_REFLEX=on`, `LARP_ONE_QUEUE=0`. Avec le pack d'origine, ajouter les trois lignes ci-dessous.
+**Allumés par défaut** par le lanceur de ce fork (depuis le paquet `1080ti.2`) ; pour en couper un, dans `config-gtx10.cmd` : `GTX10_OMBRES=off`, `LARP_REFLEX=on`, `LARP_ONE_QUEUE=0`. Le lanceur allume aussi, sans coût mesuré, trois réglages repris d'autres projets : `LARP_KEEP_EMPTY_HEAPS` (contre les pertes de la carte en longue partie), `LARP_AUDIO_LOCK` (son) et `LARP_TILES_BARRIER` (tuiles noires de l'éclairage) ; `0` pour les couper. Avec le pack d'origine, ajouter les trois lignes ci-dessous.
 
 Mesurés sur une GTX 1080 Ti, sortie 1920x1080, échelle `balanced` (0.58), même sauvegarde et même vue, 60 s par essai, références refaites tous les 4 à 5 essais (détail : [docs/NOTES.md](docs/NOTES.md), campagnes du 10 au 11/12) :
 

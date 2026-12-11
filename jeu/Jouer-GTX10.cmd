@@ -92,6 +92,13 @@ rem NVIDIA Reflex coupe : +5 %%. LARP_REFLEX=on dans config-gtx10.cmd pour le re
 if not defined LARP_REFLEX set "LARP_REFLEX=off"
 rem Une seule file de commandes pour la carte : +4 a 5 %%. LARP_ONE_QUEUE=0 dans config-gtx10.cmd pour revenir.
 if not defined LARP_ONE_QUEUE set "LARP_ONE_QUEUE=1"
+rem Repris d'autres projets, allumes par defaut, sans cout mesure (etude du 11/12) ; 0 dans config-gtx10.cmd pour couper.
+rem Tas de textures vides gardes (contre les pertes de la carte en longue partie, p99 54,5 au lieu de 58,5 ms).
+if not defined LARP_KEEP_EMPTY_HEAPS set "LARP_KEEP_EMPTY_HEAPS=1"
+rem Memoire du son tenue en RAM (~250 Mo) : moins de crepitements en longue partie.
+if not defined LARP_AUDIO_LOCK set "LARP_AUDIO_LOCK=1"
+rem Barrieres autour des listes de tuiles de l'eclairage (larp PR #4576) : plus de tuiles noires sur les aretes.
+if not defined LARP_TILES_BARRIER set "LARP_TILES_BARRIER=1"
 if /i "%~1"=="precompile" set "LARP_PRELOAD=1"
 if /i "%~1"=="dred" set "LARP_D3D12_DRED=1"
 rem Lumiere indirecte de substitution (sans RT materiel, les interieurs seraient noirs). Reglages en direct dans

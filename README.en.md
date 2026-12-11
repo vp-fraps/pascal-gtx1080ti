@@ -37,7 +37,7 @@ Everything is in the `main` branch. What is new compared with the original pack 
 
 ## Recommended settings on a GTX 1080 Ti
 
-**On by default** with this fork's launcher (since package `1080ti.2`); to turn one off, in `config-gtx10.cmd`: `GTX10_OMBRES=off`, `LARP_REFLEX=on`, `LARP_ONE_QUEUE=0`. With the original pack, add the three lines below.
+**On by default** with this fork's launcher (since package `1080ti.2`); to turn one off, in `config-gtx10.cmd`: `GTX10_OMBRES=off`, `LARP_REFLEX=on`, `LARP_ONE_QUEUE=0`. The launcher also turns on three settings taken from other projects, at no measured cost: `LARP_KEEP_EMPTY_HEAPS` (against device loss in long sessions), `LARP_AUDIO_LOCK` (sound) and `LARP_TILES_BARRIER` (black lighting tiles); `0` turns them off. With the original pack, add the three lines below.
 
 Measured on a GTX 1080 Ti, 1920x1080 output, `balanced` scale (0.58), same save and same view, 60 s per run, references redone every 4 to 5 runs (details: [docs/NOTES.md](docs/NOTES.md), runs of 10 to 11 December):
 
