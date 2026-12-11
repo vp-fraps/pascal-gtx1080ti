@@ -191,6 +191,35 @@ pub fn raw_loads() -> bool {
     })
 }
 
+#[cfg(test)]
+thread_local! {
+    /// For tests on this thread: [`f16_rne`] on or off, whatever the environment.
+    static TEST_F16_RNE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn set_test_f16_rne(on: Option<bool>) -> Option<bool> {
+    TEST_F16_RNE.replace(on)
+}
+
+/// `LARP_SHADER_F16_RNE=1` (off by default; GTX10 pack, larpcity/larp
+/// #3825): an f32 narrowed to an f16 to nearest even takes 17 operations
+/// from one rounded float add (`lower.rs` `f16_bits_rne`) instead of the 42
+/// of the bit path, with the same bits for every input. For hosts without
+/// 16-bit float operations (Pascal). It changes the translation, so it is
+/// part of the shader cache's key ([`crate::SWITCHES`]).
+pub fn f16_rne() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_F16_RNE.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("LARP_SHADER_F16_RNE")
+            .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"))
+    })
+}
+
 /// The clean-up passes that run over a translated program before it is
 /// written (`bitcode::opt`): a set of that module's pass bits. Every pass
 /// is exact, so the switch is for telling a translator fault from a
