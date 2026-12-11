@@ -56,6 +56,16 @@ Mesuré **sans effet** sur cette carte : les réglages « non testés » du jeu 
 
 Le son qui crépite quand beaucoup de sons partent d'un coup n'est pas complètement réglé.
 
+### FSR 4 par HelixSR (en option, à installer soi-même)
+
+[HelixSR](https://github.com/lonewolf0622/HelixSR) fait tourner FSR 4 sur les cartes qui ne l'ont pas. Sur la 1080 Ti, il marche avec ce pack : le journal dit « tier 1 », et l'image est au moins aussi bonne qu'avec FSR 3.1 (jugée à l'œil, vitesse non mesurée). Il n'est pas dans le zip : sa licence n'autorise à redistribuer que son zip officiel complet, et sa DLL est fermée (sources non publiées), d'un auteur indépendant. À prendre seulement sur [sa page de releases](https://github.com/lonewolf0622/HelixSR/releases) (essayé avec la v3.4.1, `HelixSR-3.4.1.zip`, SHA-256 `31ab3fcee0aa385712c123c6717dc579c60aeaeff40f705dbe91753f96ac46da`). Ne lancer ni son installateur ni HelixSR Desktop : seule une DLL sert.
+
+1. Dans `C:\Larp\bin\fsr\`, renommer `amd_fidelityfx_upscaler_dx12.dll` en `amd_fidelityfx_upscaler_dx12.amd.dll` (HelixSR revient à celui-ci s'il ne peut pas démarrer).
+2. Y copier `HLX-FSR4\amd_fidelityfx_upscaler_dx12.dll` du zip de HelixSR.
+3. Lancer le jeu, upscaler sur FSR (F10). `bin\fsr\HLX_FSR.log` doit dire « HLX-FSR-4 loaded » et « tier 1 ».
+
+Retour à FSR 3.1 : supprimer le fichier de HelixSR et renommer `.amd.dll` en `.dll`.
+
 ---
 
 ## Le pack d'origine

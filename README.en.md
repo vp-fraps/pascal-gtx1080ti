@@ -56,6 +56,16 @@ Measured **with no effect** on this card: the game's "untested" settings (distan
 
 Sound crackling when many sounds start at once is not fully fixed.
 
+### FSR 4 through HelixSR (optional, install it yourself)
+
+[HelixSR](https://github.com/lonewolf0622/HelixSR) runs FSR 4 on cards that lack it. On the 1080 Ti it works with this pack: its log says "tier 1", and the image is at least as good as with FSR 3.1 (judged by eye, speed not measured). It is not in the zip: its license only allows redistributing its complete official zip, and its DLL is closed (no published source), from an independent author. Take it only from [its releases page](https://github.com/lonewolf0622/HelixSR/releases) (tried with v3.4.1, `HelixSR-3.4.1.zip`, SHA-256 `31ab3fcee0aa385712c123c6717dc579c60aeaeff40f705dbe91753f96ac46da`). Run neither its setup nor HelixSR Desktop: only one DLL is used.
+
+1. In `C:\Larp\bin\fsr\`, rename `amd_fidelityfx_upscaler_dx12.dll` to `amd_fidelityfx_upscaler_dx12.amd.dll` (HelixSR falls back to it if it cannot start).
+2. Copy `HLX-FSR4\amd_fidelityfx_upscaler_dx12.dll` from the HelixSR zip there.
+3. Start the game with the upscaler on FSR (F10). `bin\fsr\HLX_FSR.log` must say "HLX-FSR-4 loaded" and "tier 1".
+
+Back to FSR 3.1: delete the HelixSR file and rename `.amd.dll` back to `.dll`.
+
 ---
 
 ## The original pack
