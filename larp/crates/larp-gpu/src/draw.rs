@@ -1600,9 +1600,6 @@ fn table_constants(
     }
     let (buffer, offset, _, to) = list.scratch_view(u64::from(size))?;
     list.defer_fill(to, address as *const u8, size as usize, crate::host::StepFrom::FillTable);
-    // `LARP_SHADOW_FAR_FREEZE`: the sun's far cascades as the atlas holds
-    // them, in a frame they rest.
-    crate::shadowfreeze::bound(list, to, address, size);
     #[cfg(feature = "diagnostics")]
     drawstat::add(drawstat::CONSTANTS_FILLED, 1);
     Some(Constants::At(buffer.to_owned(), offset))
@@ -1817,6 +1814,17 @@ impl Atlas {
         }
         self.draws
     }
+}
+
+/// Whether the far cells of the sun's shadow atlas are drawn in the frame
+/// being recorded (`LARP_SHADOW_FAR_EVERY`), decided now if no draw or clear
+/// of the frame asked yet; `None` when it is off or no atlas was seen
+/// (`crate::shadowfreeze`). The atlas drawn to last.
+pub(crate) fn far_drawn_now() -> Option<bool> {
+    let far = far_every()?;
+    let mut atlases = ATLASES.lock().unwrap_or_else(|e| e.into_inner());
+    let a = atlases.iter_mut().max_by_key(|a| a.filled.map_or(0, |f| f + 1))?;
+    Some(a.draws(recorded_frame(), far.every, frames_are_the_render_threads()))
 }
 
 /// Whether [`recorded_frame`] counts the render thread's frames (else
@@ -7058,6 +7066,15 @@ impl State {
         if title.is_none() {
             count(null_kind);
             return Some(Entry { word: host.title_null(), owed: false, lasts: Lasts::List, own: Own::None });
+        }
+        // `LARP_SHADOW_FAR_FREEZE`: the sun's cascades' constant views, seen
+        // here whichever way the entry is read after (most lie in the fed
+        // heap, read in the heap view with no copy of the list's).
+        if kind == ResourceType::Cbv
+            && crate::shadowfreeze::on()
+            && let Some(View::Constant(address, size)) = crate::descriptor::view(handle)
+        {
+            crate::shadowfreeze::seen(list, address, size);
         }
         let record = crate::descriptor::staged_record(handle);
         // Named by the list already, with nothing left to make readable (or

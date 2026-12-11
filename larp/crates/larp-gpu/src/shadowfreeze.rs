@@ -11,12 +11,12 @@
 //! 6445 to 7537, `LARP_DUMP_DRAW_BYTES`), for this title only:
 //! - The readers (some 300 programs a frame: lighting, transparents…) read
 //!   the cascades in one 656-byte constant view of a table, which the title
-//!   writes on the CPU for each frame (filled from title memory, `draw.rs`
-//!   `table_constants`): words 0..12 three rows whose columns `M` are the
-//!   light's axes; for cascade `i`, scale `s_i` at word `36 + 4i` (x, y,
-//!   depth, range) and offset `o_i` at word `52 + 4i` (x, y, depth, `i`).
-//!   Positions are taken from the camera: `o_i = s_i * M (C_i - cam) + c`
-//!   with `c` = (0, 0, 0.5), `C_i` the cascade's centre in the world.
+//!   writes on the CPU for each frame, in its graphics heap: words 0..12
+//!   three rows whose columns `M` are the light's axes; for cascade `i`,
+//!   scale `s_i` at word `36 + 4i` (x, y, depth, range) and offset `o_i` at
+//!   word `52 + 4i` (x, y, depth, `i`). Positions are taken from the
+//!   camera: `o_i = s_i * M (C_i - cam) + c` with `c` = (0, 0, 0.5), `C_i`
+//!   the cascade's centre in the world.
 //! - The draws to cell `i` of the atlas read a 480-byte view: the same axes
 //!   (signs aside) at words 0..12, the scale `2 s_i` at words 16, 21, 26,
 //!   (-0, -0, 0.5, 1) at words 28..32, the centre `C_i` at words 48..51.
@@ -25,9 +25,18 @@
 //! camera, the far cascade `i` drawn in frame `d` is looked up with
 //! `s_i(d)` and `o' = s_i(d) * M (C_i(d) - C_0(t)) + s_i(d) / s_0(t) * (o_0(t) - c) + c`,
 //! which the capture checks to 1e-8 on drawn frames (the title's own
-//! offsets). The bytes are patched in the list's copy of the view at the
-//! list's submission (after its fill), when the cascade draws the frame
-//! needs have been recorded (the shadow lists go before the readers).
+//! offsets).
+//!
+//! Where: both views lie in the title's graphics heap, which the card reads
+//! where it is (`crate::heapfeed`, the fed heap: a table's constant view
+//! there is read in the heap view, no copy of the list's). So the views are
+//! seen where a bind walks a table's entries (`draw.rs` `list_entry`), and
+//! the readers' bytes are changed in title memory itself (the title writes
+//! the view once for its frame and never reads it back), as the layer's own
+//! write that goes up to the card buffer (`crate::watch::our_write`). That
+//! is done at the submission of the first list that binds the view, when
+//! the cascades' draws its frame needs have been recorded (the shadow lists
+//! go before the readers'): its copy goes up ahead of that submission.
 
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
@@ -43,11 +52,41 @@ const WRITER: usize = 480;
 /// The cascades of the atlas.
 const CASCADES: usize = 4;
 
-/// Blocks patched, blocks left (a resting frame without the near cascade's
-/// draw or a drawing to freeze), frames seen drawn, since the last line.
-static PATCHED: AtomicU64 = AtomicU64::new(0);
-static LEFT: AtomicU64 = AtomicU64::new(0);
-static DRAWN: AtomicU64 = AtomicU64::new(0);
+/// Counts since the last line, for the line that says what was seen and
+/// why nothing was changed ([`line`]).
+mod at {
+    /// Constant views of 480 and 656 bytes seen at binds, and of them the
+    /// cascades' draws' views and the readers' views recognised.
+    pub(super) const SEEN_480: usize = 0;
+    pub(super) const CELLS: usize = 1;
+    pub(super) const SEEN_656: usize = 2;
+    pub(super) const READERS: usize = 3;
+    /// Readers' views at the submissions of lists that bind them: of a
+    /// frame whose far cascades were drawn, changed, left for want of a
+    /// drawing, of cascade 0's draw of the frame (both looked for again at
+    /// the next submission), cascade 1 not agreeing, the sun turned, too
+    /// many frames since the drawing, every far cascade left (no draw
+    /// reached it, or a cut), the title's bytes changed meanwhile.
+    pub(super) const DRAWN: usize = 4;
+    pub(super) const PATCHED: usize = 5;
+    pub(super) const NO_DRAWING: usize = 6;
+    pub(super) const NO_NEAR: usize = 7;
+    pub(super) const NEAR_DIFFERS: usize = 8;
+    pub(super) const TURNED: usize = 9;
+    pub(super) const OLD: usize = 10;
+    pub(super) const ALL_LEFT: usize = 11;
+    pub(super) const UNREAD: usize = 12;
+    /// A readers' view met before any draw to the atlas; a drawn frame's
+    /// view whose far cascades' draws are not seen yet.
+    pub(super) const NO_ATLAS: usize = 13;
+    pub(super) const DRAWN_WAITS: usize = 14;
+    pub(super) const N: usize = 15;
+}
+static COUNTS: [AtomicU64; at::N] = [const { AtomicU64::new(0) }; at::N];
+
+fn count(i: usize) {
+    COUNTS[i].fetch_add(1, Relaxed);
+}
 
 /// Whether it is on: the first cascade it freezes (the near ones are drawn
 /// every frame), `None` when off. Read once.
@@ -78,6 +117,12 @@ fn first_far() -> Option<usize> {
         );
         Some(keep)
     })
+}
+
+/// Whether it is on (a bind's table walk asks before it looks at a
+/// constant view).
+pub(crate) fn on() -> bool {
+    first_far().is_some()
 }
 
 fn f(w: u32) -> f64 {
@@ -126,12 +171,15 @@ fn centre(cells: &[Cell], axes: &[u32; 9], s: f64) -> Option<[f64; 3]> {
         .map(|c| c.centre)
 }
 
-/// The readers' view, as the title wrote it for a frame.
+/// The readers' view of a frame, at its address in title memory.
 struct Block {
+    address: u64,
     words: [u32; READER_WORDS],
-    /// What the submission puts in its place, once worked out, with the
-    /// generation of the drawing it comes from.
-    patch: Mutex<Option<(u64, Vec<u32>)>>,
+    /// Whether the far cascades are drawn in its frame, as the atlas's
+    /// draws decide it (`crate::draw::far_drawn_now`) at its first bind.
+    drawn: bool,
+    /// Whether a submission dealt with it for good.
+    done: Mutex<bool>,
 }
 
 /// Whether `w` (656 bytes) is the readers' view: the cascades' numbers in
@@ -146,32 +194,30 @@ fn is_reader(w: &[u32]) -> bool {
 }
 
 /// The far cascades of the last frame they were drawn in, from its
-/// readers' view: their scales, their centres (`None` for a
-/// cascade no draw reached).
+/// readers' view: their scales, their centres (`None` for a cascade no draw
+/// reached).
 struct Drawn {
     axes: [u32; 9],
     scales: [[u32; 4]; CASCADES],
     centres: [Option<[f64; 3]>; CASCADES],
-    /// The words of the frame's view the drawing was taken from.
-    key: Vec<u32>,
-    /// Resting frames seen since (distinct views).
+    /// Resting frames' views dealt with since.
     rested: u32,
-    last: Vec<u32>,
 }
 
-/// The last drawing of the far cascades, and how many were seen (the
-/// generation of the blocks' patches).
-static DRAWING: Mutex<(Option<Drawn>, u64)> = Mutex::new((None, 0));
+/// The last drawing of the far cascades.
+static DRAWING: Mutex<Option<Drawn>> = Mutex::new(None);
 
-/// The same block for the binds of a frame: the latest few, by words.
+/// The readers' views met lately, by address and words: the title's as
+/// it wrote them, and those the layer wrote in their place (met again at
+/// later binds, left alone).
 static BLOCKS: Mutex<Vec<Arc<Block>>> = Mutex::new(Vec::new());
-const BLOCKS_KEPT: usize = 4;
+static WRITTEN: Mutex<Vec<(u64, [u32; READER_WORDS])>> = Mutex::new(Vec::new());
+const BLOCKS_KEPT: usize = 8;
 
-/// A table's constant view of `size` bytes at title `address`, filled into
-/// the list's memory at `to` when it is submitted: a draw's view of a
-/// cascade is noted, the readers' view patched at the submission in a
-/// frame the far cascades rest.
-pub(crate) fn bound(list: &HostList, to: *mut u8, address: u64, size: u32) {
+/// A bind of `list` names a table's constant view of `size` bytes at title
+/// `address`: a draw's view of a cascade is noted; for the readers' view, a
+/// step at the list's submission deals with it.
+pub(crate) fn seen(list: &HostList, address: u64, size: u32) {
     let size = size as usize;
     if size != READER && size != WRITER {
         return;
@@ -179,14 +225,14 @@ pub(crate) fn bound(list: &HostList, to: *mut u8, address: u64, size: u32) {
     let Some(far) = first_far() else {
         return;
     };
-    if crate::pieces::holds(address, size as u64) {
+    count(if size == WRITER { at::SEEN_480 } else { at::SEEN_656 });
+    if address == 0 || crate::pieces::holds(address, size as u64) {
         return;
     }
     let mut bytes = [0u8; READER];
     {
-        // Its source in place, as the fill reads it (`crate::safecopy`);
-        // the title writes such a range before it binds it
-        // (`crate::fillclose`).
+        // Its source in place, as a fill reads it (`crate::safecopy`); the
+        // title writes such a range before it binds it (`crate::fillclose`).
         let _read = crate::safecopy::step();
         crate::host::copy_mapped(bytes.as_mut_ptr(), address as *const u8, size, false);
     }
@@ -196,6 +242,7 @@ pub(crate) fn bound(list: &HostList, to: *mut u8, address: u64, size: u32) {
     }
     if size == WRITER {
         if let Some(c) = cell(&words[..WRITER / 4]) {
+            count(at::CELLS);
             let mut cells = CELLS.lock().unwrap_or_else(|e| e.into_inner());
             if !cells.iter().rev().take(8).any(|k| *k == c) {
                 if cells.len() >= CELLS_KEPT {
@@ -209,87 +256,126 @@ pub(crate) fn bound(list: &HostList, to: *mut u8, address: u64, size: u32) {
     if !is_reader(&words) {
         return;
     }
+    count(at::READERS);
+    if WRITTEN.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(a, w)| *a == address && *w == words) {
+        return;
+    }
     let block = {
         let mut blocks = BLOCKS.lock().unwrap_or_else(|e| e.into_inner());
-        match blocks.iter().find(|b| b.words == words) {
+        match blocks.iter().find(|b| b.address == address && b.words == words) {
             Some(b) => b.clone(),
             None => {
+                let Some(drawn) = crate::draw::far_drawn_now() else {
+                    count(at::NO_ATLAS);
+                    return;
+                };
                 if blocks.len() >= BLOCKS_KEPT {
                     blocks.remove(0);
                 }
-                let b = Arc::new(Block { words, patch: Mutex::new(None) });
+                let b = Arc::new(Block { address, words, drawn, done: Mutex::new(false) });
                 blocks.push(b.clone());
                 b
             }
         }
     };
-    let to = to as usize;
-    list.defer_host(move || submitted(&block, to, far));
+    if *block.done.lock().unwrap_or_else(|e| e.into_inner()) {
+        return;
+    }
+    list.defer_host(move || submitted(&block, far));
 }
 
-/// At the list's submission, after the view's fill at `to`: a frame whose
-/// far cascades were drawn is noted; in one where they rest, their scales
-/// and offsets are replaced.
-fn submitted(block: &Block, to: usize, far: usize) {
+/// At the submission of a list that binds the readers' view `block`: in a
+/// frame whose far cascades are drawn, their drawing is noted; in one where
+/// they rest, their scales and offsets are replaced in title memory. What
+/// is not there yet (the cascades' draws of the frame, recorded in lists
+/// still to come) is looked for again at the next list's submission.
+fn submitted(block: &Block, far: usize) {
+    let mut done = block.done.lock().unwrap_or_else(|e| e.into_inner());
+    if *done {
+        return;
+    }
     let w = &block.words;
     let axes = axes(w);
     let scale = |i: usize| f(w[36 + 4 * i]);
-    let (near, far_drawn) = {
+    let centres: [Option<[f64; 3]>; CASCADES] = {
         let cells = CELLS.lock().unwrap_or_else(|e| e.into_inner());
-        let centres: [Option<[f64; 3]>; CASCADES] = std::array::from_fn(|i| centre(&cells, &axes, scale(i)));
-        let far_drawn = std::array::from_fn(|i| centres[i].filter(|_| i >= far));
-        (Near { first: centres[0], second: centres[1].filter(|_| far >= 2) }, far_drawn)
+        std::array::from_fn(|i| centre(&cells, &axes, scale(i)))
     };
     let mut drawing = DRAWING.lock().unwrap_or_else(|e| e.into_inner());
-    if far_drawn.iter().any(Option::is_some) {
-        // Drawn in this frame: what the next resting frames look up.
-        if drawing.0.as_ref().is_none_or(|d| d.key != w[..]) {
-            drawing.0 = Some(Drawn {
-                axes,
-                scales: std::array::from_fn(|i| std::array::from_fn(|k| w[36 + 4 * i + k])),
-                centres: far_drawn,
-                key: w.to_vec(),
-                rested: 0,
-                last: Vec::new(),
-            });
-            drawing.1 += 1;
-            DRAWN.fetch_add(1, Relaxed);
+    if block.drawn {
+        // Drawn in this frame: what the next resting frames look up, once
+        // a draw to a far cascade of the frame is seen.
+        if centres[far..].iter().all(Option::is_none) {
+            count(at::DRAWN_WAITS);
+            return;
         }
+        *drawing = Some(Drawn {
+            axes,
+            scales: std::array::from_fn(|i| std::array::from_fn(|k| w[36 + 4 * i + k])),
+            centres: std::array::from_fn(|i| centres[i].filter(|_| i >= far)),
+            rested: 0,
+        });
+        count(at::DRAWN);
+        *done = true;
         return;
     }
-    let generation = drawing.1;
-    let Some(drawn) = drawing.0.as_mut() else {
-        LEFT.fetch_add(1, Relaxed);
+    let Some(drawn) = drawing.as_mut() else {
+        count(at::NO_DRAWING);
         return;
     };
-    if drawn.last != w[..] {
-        drawn.last = w.to_vec();
-        drawn.rested += 1;
+    if drawn.rested >= 16 {
+        count(at::OLD);
+        *done = true;
+        return;
     }
-    let mut patch = block.patch.lock().unwrap_or_else(|e| e.into_inner());
-    if patch.as_ref().is_none_or(|(g, _)| *g != generation) {
-        // Worked out once per frame's view; not while cascade 0's draw of
-        // the frame is not seen yet (a pass before the shadows').
-        *patch = (drawn.rested <= 16).then(|| frozen(w, drawn, near, far)).flatten().map(|p| (generation, p));
-    }
+    let near = Near { first: centres[0], second: centres[1].filter(|_| far >= 2) };
+    let patch = match frozen(w, drawn, near, far) {
+        Ok(patch) => patch,
+        Err(why) => {
+            count(why);
+            // Cascade 0's draw of the frame may come in a later list.
+            *done = why != at::NO_NEAR;
+            return;
+        }
+    };
+    drawn.rested += 1;
+    *done = true;
     drop(drawing);
-    match patch.as_ref() {
-        Some((_, words)) => {
-            let n = (CASCADES - far) * 4;
-            // SAFETY: `to` is the view's 656 bytes in the list's scratch
-            // memory, which it holds until its reset; the fill wrote them
-            // before this step.
-            unsafe {
-                let to = to as *mut u32;
-                std::ptr::copy_nonoverlapping(words.as_ptr(), to.add(36 + 4 * far), n);
-                std::ptr::copy_nonoverlapping(words[n..].as_ptr(), to.add(52 + 4 * far), n);
-            }
-            PATCHED.fetch_add(1, Relaxed);
-        }
-        None => {
-            LEFT.fetch_add(1, Relaxed);
-        }
+    // The words from the far cascades' scales to the end of the offsets:
+    // the near cascades' offsets between them as the title wrote them.
+    let (from, to) = (36 + 4 * far, 52 + 4 * CASCADES);
+    let mut out = *w;
+    let n = (CASCADES - far) * 4;
+    out[from..from + n].copy_from_slice(&patch[..n]);
+    out[52 + 4 * far..52 + 4 * far + n].copy_from_slice(&patch[n..]);
+    if out[from..to] == w[from..to] {
+        count(at::ALL_LEFT);
+        return;
     }
+    // Still the title's bytes there (else the title wrote the place again:
+    // left alone).
+    let place = block.address as usize + from * 4;
+    let len = (to - from) * 4;
+    let mut now = [0u8; READER];
+    {
+        let _read = crate::safecopy::step();
+        crate::host::copy_mapped(now.as_mut_ptr(), place as *const u8, len, false);
+    }
+    let same = now[..len].chunks_exact(4).zip(&w[from..to]).all(|(b, w)| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) == *w);
+    if !same {
+        count(at::UNREAD);
+        return;
+    }
+    let bytes: Vec<u8> = out[from..to].iter().flat_map(|w| w.to_le_bytes()).collect();
+    crate::watch::our_write(place, len, || {
+        crate::host::write_mapped(place as *mut u8, bytes.as_ptr(), len);
+    });
+    let mut written = WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
+    if written.len() >= BLOCKS_KEPT {
+        written.remove(0);
+    }
+    written.push((block.address, out));
+    count(at::PATCHED);
 }
 
 /// The centres of the near cascades in a frame, from their draws: the
@@ -305,13 +391,14 @@ const C: [f64; 3] = [0.0, 0.0, 0.5];
 
 /// The far cascades' scales then offsets (words) for a resting frame's view
 /// `w`, from `drawn`, with the centres of the near cascades in this frame;
-/// `None` when they cannot be worked out or would leave the cells.
-fn frozen(w: &[u32], drawn: &Drawn, near: Near, far: usize) -> Option<Vec<u32>> {
-    let first = near.first?;
+/// else why not (a count of [`at`]). A far cascade that cannot be worked
+/// out (no draw reached it, or a cut) keeps the title's words.
+fn frozen(w: &[u32], drawn: &Drawn, near: Near, far: usize) -> Result<Vec<u32>, usize> {
+    let first = near.first.ok_or(at::NO_NEAR)?;
     // The light's axes may turn slowly (the sun moves): not too far.
     let turned = drawn.axes.iter().zip(axes(w)).any(|(a, b)| (f(*a) - f(b)).abs() > 1e-3);
     if turned {
-        return None;
+        return Err(at::TURNED);
     }
     // The axes as columns of the three rows: M[a] = (w[a], w[4 + a], w[8 + a]).
     let m = |a: usize| [f(w[a]), f(w[4 + a]), f(w[8 + a])];
@@ -327,7 +414,7 @@ fn frozen(w: &[u32], drawn: &Drawn, near: Near, far: usize) -> Option<Vec<u32>> 
     if let Some(second) = near.second {
         let d = [first[0] - second[0], first[1] - second[1], first[2] - second[2]];
         if (0..3).any(|a| (dot(a, d) - (from_camera(0, a) - from_camera(1, a))).abs() > 0.005) {
-            return None;
+            return Err(at::NEAR_DIFFERS);
         }
     }
     let mut scales = Vec::with_capacity((CASCADES - far) * 4);
@@ -357,21 +444,37 @@ fn frozen(w: &[u32], drawn: &Drawn, near: Near, far: usize) -> Option<Vec<u32>> 
         offsets.push(fresh_o[3]);
     }
     scales.extend(offsets);
-    Some(scales)
+    Ok(scales)
 }
 
-/// The frame line's part, if it is on.
+/// The frame line's part, whenever it is on: what was seen and changed, and
+/// why not.
 pub(crate) fn line(frames: f64) {
-    let (patched, left, drawn) = (PATCHED.swap(0, Relaxed), LEFT.swap(0, Relaxed), DRAWN.swap(0, Relaxed));
-    if first_far().is_some() && frames > 0.0 && (patched != 0 || left != 0 || drawn != 0) {
-        tracing::info!(
-            "shadows: far cascades frozen with the atlas: {:.0} reader views a frame patched, {:.0} left as \
-             written, {:.2} drawings a frame taken",
-            patched as f64 / frames,
-            left as f64 / frames,
-            drawn as f64 / frames
-        );
+    if first_far().is_none() || frames <= 0.0 {
+        return;
     }
+    let c: [f64; at::N] = std::array::from_fn(|i| COUNTS[i].swap(0, Relaxed) as f64 / frames);
+    tracing::info!(
+        "shadows: far cascades frozen with the atlas, a frame: views bound of 480 bytes {:.0} (cascade draws' {:.0}), \
+         of 656 bytes {:.0} (readers' {:.0}); readers' views {:.2} of a drawn frame, {:.2} changed; left: no drawing \
+         {:.2}, no cascade 0 draw {:.2}, cascade 1 differs {:.2}, sun turned {:.2}, too old {:.2}, nothing to change \
+         {:.2}, rewritten by the title {:.2}; no atlas yet {:.2}; drawn frame waiting for its far draws {:.2}",
+        c[at::SEEN_480],
+        c[at::CELLS],
+        c[at::SEEN_656],
+        c[at::READERS],
+        c[at::DRAWN],
+        c[at::PATCHED],
+        c[at::NO_DRAWING],
+        c[at::NO_NEAR],
+        c[at::NEAR_DIFFERS],
+        c[at::TURNED],
+        c[at::OLD],
+        c[at::ALL_LEFT],
+        c[at::UNREAD],
+        c[at::NO_ATLAS],
+        c[at::DRAWN_WAITS]
+    );
 }
 
 #[cfg(test)]
@@ -448,9 +551,7 @@ mod tests {
             axes: axes(view),
             scales: std::array::from_fn(|i| std::array::from_fn(|k| view[36 + 4 * i + k])),
             centres: [None, None, Some(cell2.centre), None],
-            key: view.to_vec(),
             rested: 0,
-            last: Vec::new(),
         }
     }
 
