@@ -1775,6 +1775,9 @@ pub(crate) fn frame_now() -> u64 {
 }
 
 thread_local! {
+    /// The cell of the sun's shadow atlas the draw whose tables this
+    /// thread walks goes to, if it is one (`crate::shadowfreeze`).
+    static DRAWN_CELL: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
     /// The frame of the list this thread translates for the title, if it
     /// is one of ours (`crate::list::thin`).
     static LIST_FRAME: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
@@ -1856,24 +1859,10 @@ impl Atlas {
 
     /// The last frame up to `frame` its far cells were decided drawn in,
     /// among those it keeps.
+    #[cfg(test)]
     fn last_drawn(&self, frame: u64) -> Option<u64> {
         self.decided.iter().filter(|&&(f, d)| d && f != u64::MAX && f <= frame).map(|&(f, _)| f).max()
     }
-}
-
-/// Whether the far cells of the sun's shadow atlas are drawn in the frame
-/// being recorded (`LARP_SHADOW_FAR_EVERY`), decided now if no draw or clear
-/// of the frame asked yet; `None` when it is off or no atlas was seen
-/// (`crate::shadowfreeze`). The atlas drawn to last. With it, the frame's
-/// number, the far cascades' rhythm (one frame in `every`) and the last
-/// frame they were decided drawn in (this one, if drawn).
-pub(crate) fn far_drawn_now() -> Option<(bool, u64, u64, Option<u64>)> {
-    let far = far_every()?;
-    let frame = recorded_frame();
-    let mut atlases = ATLASES.lock().unwrap_or_else(|e| e.into_inner());
-    let a = atlases.iter_mut().max_by_key(|a| a.filled.map_or(0, |f| f + 1))?;
-    let draws = a.draws(frame, far.every, frames_are_the_render_threads());
-    Some((draws, frame, far.every, a.last_drawn(frame)))
 }
 
 /// Whether [`recorded_frame`] counts the render thread's frames (else
@@ -6328,6 +6317,13 @@ impl State {
             once!("draw: dropped, a stage reads its tables through lists without a bound view heap");
             return None;
         };
+        // `LARP_SHADOW_FAR_FREEZE`: the cell of the sun's atlas this draw
+        // goes to, if it is one (a far cell's draw here is drawn: a resting
+        // one is left out before), for the views its tables name.
+        if crate::shadowfreeze::on() {
+            let cell = if compute { None } else { self.atlas_cell().map(|(cell, ..)| cell) };
+            DRAWN_CELL.with(|c| c.set(cell));
+        }
         let host = heap.host()?;
         let heap_key = std::ptr::from_ref(heap) as usize;
         let staged_here = crate::descriptor::stage::region_in(&host.heap);
@@ -7145,7 +7141,7 @@ impl State {
             && crate::shadowfreeze::on()
             && let Some(View::Constant(address, size)) = crate::descriptor::view(handle)
         {
-            crate::shadowfreeze::seen(list, address, size);
+            crate::shadowfreeze::seen(list, address, size, DRAWN_CELL.with(std::cell::Cell::get));
         }
         let record = crate::descriptor::staged_record(handle);
         // Named by the list already, with nothing left to make readable (or
