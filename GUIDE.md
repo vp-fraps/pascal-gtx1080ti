@@ -2,9 +2,9 @@
 
 *[English](GUIDE.en.md)*
 
-Ce guide installe le pack GTX10, version GTX 1080 Ti (v1.1), sans rien connaître à l'informatique. Compte 10 minutes d'installation, puis une longue attente au premier lancement.
+Ce guide installe le pack GTX10, version GTX 1080 Ti (v1.2), sans rien connaître à l'informatique. Compte 10 minutes d'installation, puis une longue attente au premier lancement.
 
-Tu avais déjà la v1.0 ? Va directement à [Mettre à jour depuis la v1.0](#mettre-à-jour-depuis-la-v10).
+Tu avais déjà la v1.1 ? Va directement à [Mettre à jour depuis la v1.1](#mettre-à-jour-depuis-la-v11). La v1.0 ? [Mettre à jour depuis la v1.0](#mettre-à-jour-depuis-la-v10).
 
 ## Ce qu'il te faut
 
@@ -17,7 +17,7 @@ Tu avais déjà la v1.0 ? Va directement à [Mettre à jour depuis la v1.0](#met
 ## 1. Télécharger les deux fichiers
 
 1. Ouvre la page du pack : https://github.com/vp-fraps/pascal-gtx1080ti/releases
-   Prends la version la plus récente (tout en haut, **v1.1**). Dans sa partie **Assets**, clique sur le zip du pack, **`GTX10-pack-v1.1.zip`**.
+   Prends la version la plus récente (tout en haut, **v1.2**). Dans sa partie **Assets**, clique sur le zip du pack, **`GTX10-pack-v1.2.zip`**.
 2. Dans le texte de cette même version, clique sur le lien vers **larp v1.3.1** : il ouvre la version de larp qui va avec ce pack (une autre version ne marchera pas).
    Dans sa partie **Assets**, clique sur le zip Windows qui finit par **`-windows-FULL.zip`** (`larp-v1.3.1-windows-FULL.zip`).
 
@@ -70,10 +70,19 @@ Double-clique sur **`Jouer-GTX10.cmd`**, c'est tout. Le démarrage est plus rapi
 
 Pour quitter : ferme la fenêtre du jeu. Si la fenêtre noire reste ouverte, ferme-la aussi.
 
+## Mettre à jour depuis la v1.1
+
+larp ne change pas (v1.3.1) : seul le zip du pack est à télécharger.
+
+1. Ferme le jeu.
+2. Télécharge **`GTX10-pack-v1.2.zip`** (étape 1, premier point), débloque-le (étape 2), puis extrais-le dans `C:\Larp` (étape 4) : **Remplacer les fichiers dans la destination**. Tes sauvegardes, tes réglages et `config-gtx10.cmd` ne sont pas touchés.
+3. Si tu avais installé FSR 4 (HelixSR, voir le [README](README.md#fsr-4-par-helixsr-en-option-à-installer-soi-même)) : recopie sa DLL dans `C:\Larp\bin\fsr\`, le zip a remis celle de FSR 3.1.
+4. Double-clique sur `Jouer-GTX10.cmd`. Le démarrage prend le temps habituel ; quelques petits gels au début, le temps que larp refasse des pipelines.
+
 ## Mettre à jour depuis la v1.0
 
 1. Ferme le jeu. Renomme le dossier `C:\Larp` en `C:\Larp-old` (clic droit → **Renommer**).
-2. Fais les étapes 1 à 4 de ce guide avec les nouveaux fichiers (larp **v1.3.1**, puis le pack **v1.1**).
+2. Fais les étapes 1 à 4 de ce guide avec les nouveaux fichiers (larp **v1.3.1**, puis le pack **v1.2**).
 3. Copie de `C:\Larp-old` vers `C:\Larp` : le dossier **`data`** (tes sauvegardes et tes réglages), le dossier **`cache`**, et les fichiers **`config-gtx10.cmd`** et **`ambient-live.txt`**.
 4. Si tu avais ajouté la ligne `set "GTX10_OMBRES=far"` dans `config-gtx10.cmd`, retire-la (sinon tu restes en ombres « allégées »).
 5. Double-clique sur `Jouer-GTX10.cmd`.

@@ -1,10 +1,15 @@
-GTX10 pack for larp - GTX 1080 Ti edition (fork), v1.1
+GTX10 pack for larp - GTX 1080 Ti edition (fork), v1.2
 ======================================================
 (Francais : LISEZ-MOI-GTX10.txt)
 
 This package comes from the fork https://github.com/vp-fraps/pascal-gtx1080ti, not from the original pack
-(https://github.com/cicicitroen/pascal-gtx10). v1.1 goes with larp 1.3.1 (v1.0 with larp 1.3.0, the
-original pack v1.2 with 1.2.6).
+(https://github.com/cicicitroen/pascal-gtx10). The fork's v1.2 goes with larp 1.3.1, like v1.1
+(v1.0 with larp 1.3.0; the original pack v1.2, a different package, with 1.2.6).
+New in v1.2: two guards against "losing the card" (game closes, "device removed"): "alias" copies
+redone when the texture changed (larp PR #1998) and FSR dispatches larger than expected skipped (taken
+from pascalvodka). They ran in game with no change to the picture or the speed; that they prevent this
+crash is not proven yet. GTX10_COEURS=1 option for CPUs with more than 8 cores (off by default, no gain
+measured).
 On top of the original pack, all on by default: "optimized" far shadows (one frame in three, frozen in
 between; F10 > Far shadows line), sound against crackling, settings taken from VODKA and larp PRs, Reflex
 off, one queue, lighter meshemu shaders, launcher with gamepad and FSR sharpening (GTX10_NETTETE), crowd
@@ -30,6 +35,13 @@ Install (step-by-step guide: GUIDE.en.md on the pack's page)
    - the keyboard: A = AZERTY, Q = QWERTY;
    - the controls: K = keyboard and mouse, G = gamepad (its buttons on screen).
    Answers are kept in config-gtx10.cmd (delete it to be asked again).
+
+Updating from v1.1
+1. With the game closed, extract this zip into C:\Larp, replacing files. config-gtx10.cmd, data\ and
+   ambient-live.txt are not touched.
+2. If you had put your own FSR 4 DLL in bin\fsr: copy it back (the zip puts the FSR 3.1 one back).
+3. The first launch remakes pipelines in the background: about 3 min before being in game on a
+   GTX 1080 Ti, and a few small hitches at first.
 
 Updating from v1.0
 1. With the game closed, rename C:\Larp to C:\Larp-old.

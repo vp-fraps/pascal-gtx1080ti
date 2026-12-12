@@ -6,9 +6,9 @@ Fork of [cicicitroen/pascal-gtx10](https://github.com/cicicitroen/pascal-gtx10),
 
 ## Install
 
-**Ready-to-use package, v1.1** (larp 1.3.1, the GTX10 patch, "optimized" far shadows, the settings taken from VODKA, the launcher and the rest): in this fork's [Releases](../../releases), with its SHA-256. It goes on top of larp **1.3.1**; the release page gives the steps. Built from `main` by `outils/paquet.ps1`, measured on a GTX 1080 Ti only. v1.0 (larp 1.3.0) stays in the Releases.
+**Ready-to-use package, v1.2** (larp 1.3.1, the GTX10 patch, "optimized" far shadows, the settings taken from VODKA, two guards against losing the card, the launcher and the rest): in this fork's [Releases](../../releases), with its SHA-256. It goes on top of larp **1.3.1**; the release page gives the steps. Built by `outils/paquet.ps1`, measured on a GTX 1080 Ti only. v1.1 (larp 1.3.1) and v1.0 (larp 1.3.0) stay in the Releases.
 
-It installs in three steps: [step by step below](#install-step-by-step); from v1.0, see [updating](#updating-from-v10). With the original pack, you can also take only part of it:
+It installs in three steps: [step by step below](#install-step-by-step); from v1.1, [one step](#updating-from-v11); from v1.0, see [updating](#updating-from-v10). With the original pack, you can also take only part of it:
 - **Recommended settings only** ([below](#recommended-settings-on-a-gtx-1080-ti)): `GTX10_OMBRES=far`, `LARP_REFLEX` and `LARP_ONE_QUEUE` already work with the original pack v1.2. Nothing to build: add the lines to `config-gtx10.cmd`.
 - **Launcher** (gamepad, sharpening): replace `C:\Larp\Jouer-GTX10.cmd` with [`jeu/Jouer-GTX10.cmd`](jeu/Jouer-GTX10.cmd), then delete `config-gtx10.cmd` so the launcher asks its questions again. It turns on settings only this fork's exe knows; an exe that does not know them ignores them.
 - **larp 1.3.1 and the rest**: build (`outils/compiler-larp.ps1`, `outils/compiler-meshemu.ps1`, see [docs/COMPILER.md](docs/COMPILER.md)), then replace `bin\larp.exe`, `bin\d3d12.dll` **and the `bin\shader-replace` folder** (rebuilt by the build in `larp\target\shader-replace`: another exe's folder makes some game programs refused). `outils/paquet.ps1` gathers it all. You need Rust, the Visual Studio C++ Build Tools and a recent DXC (Windows SDK 10.0.22621 or later; an older SDK rejects HLSL 2021: then point `$env:DXC` to a recent [DXC](https://github.com/microsoft/DirectXShaderCompiler/releases)). On first start larp translates its shaders again, then compiles its pipelines again (larp 1.3.1 changed their format).
@@ -26,6 +26,8 @@ Everything is in the `main` branch. Since v1.1, **everything below is on by defa
 - **Sound**: XMA decoded ahead, decoder at high priority, Opus and reverb on their own threads (taken from VODKA and larp PR #3858), sound memory kept in RAM (`LARP_AUDIO_LOCK`): against crackling when many sounds start.
 - **Settings taken from VODKA, opex and larp PRs still open**, for the processor and stability: command lists translated on worker threads (`LARP_DEFER_LISTS`), empty texture heaps kept, barriers around the lighting tiles, descriptor locks spread out, per-thread texture cache, heap feed outside the lock, copies remembered, pipeline binding under one lock, draw buffers kept, mips checked once a frame, short spin before waiting. Their gain is not proven on a 1080 Ti, where the card stays the limit; measurements and sources: [docs/NOTES.md](docs/NOTES.md) (in French).
 - **Crowd and traffic density** adjustable in game (F10), denormals flushed to zero (taken from VODKA).
+- **Against losing the card** (v1.2; the game closes on "device removed", Xid 13 in the Windows event log): "alias" copies redone when the texture behind them changed (larp PR [#1998](https://github.com/larpcity/larp/pull/1998)), FSR dispatches larger than the sizes given when it was created skipped instead of being passed to FSR (taken from [pascalvodka](https://github.com/CheatoOfficial/pascalvodka)). These are guards: they only act if the case comes up, and larp's log says so. They ran in game with no change to the picture or the speed; that they prevent this crash is **not proven yet** (it does not happen on demand).
+- **CPUs with more than 8 cores** (v1.2, option, off): `set "GTX10_COEURS=1"` gives 16 threads to list translation and 12 to shadows (8 and 6 otherwise). No gain measured standing still on a GTX 1080 Ti, where the card stays the limit; worth a try in the city if the CPU is busy.
 - **Off** (on trial, see the notes): split or early submissions (`LARP_SPLIT_LATE`, `LARP_SUBMIT_AHEAD`), shader translator passes (`LARP_SHADER_RAW_LOADS`, `LARP_HOST_FLOAT`, fp16); each pass needs its own pipeline compilation.
 
 **meshemu**: lighter "corner" shaders (`MESHEMU_CORNER_SET=lite`), checked on screen, made before each start by `bin\meshemu-corner-maj.ps1` for the pairs already seen.
@@ -72,6 +74,7 @@ The launcher turns the pack's settings on only if they are not set already. To t
 | spread locks, per-thread texture cache, heap feed outside the lock | `set "LARP_DESCRIPTOR_STRIPES=0"`, `set "LARP_TEXTURE_AT_CACHE=0"`, `set "LARP_OPT_FEED_UNLOCKED=0"` |
 | copies remembered, one lock, buffers kept, mips once a frame | `set "LARP_COPY_MEMO=0"`, `set "LARP_ONE_LOCK_BIND=0"`, `set "LARP_SCRATCH_REUSE=0"`, `set "LARP_MIPS_TRIM_ONCE=0"` |
 | short spin (50 µs) | `set "LARP_WAIT_SPIN_US=0"` |
+| guards against losing the card (v1.2): alias copies redone, FSR dispatches checked | `set "LARP_ALIAS_RECHECK=0"`, `set "LARP_FSR_CHECK=0"` |
 
 If the game crashes where it held with v1.0: turn `LARP_DEFER_LISTS` off first, then the others one by one.
 
@@ -122,7 +125,7 @@ This fork is measured on a **GTX 1080 Ti**: **20–22 fps** in town, 1920x1080 o
 ## Install step by step
 
 1. Download `larp-v1.3.1-windows-FULL.zip` from the [larp v1.3.1 release](https://github.com/larpcity/larp/releases/tag/v1.3.1) (the Windows NVIDIA one) and extract it to `C:\` (the zip already holds a `Larp` folder → `C:\Larp`). An SSD preferably; a drive other than `C:` works too (`D:\Larp`...).
-2. Download the package `GTX10-pack-v1.1.zip` from [**this fork's Releases**](../../releases) and extract it **into `C:\Larp`** (replace files: `bin\larp.exe`, `bin\d3d12.dll` and `bin\shader-replace` are replaced). Each package only goes with the larp version named in its release: v1.1 with larp 1.3.1, v1.0 with larp 1.3.0.
+2. Download the package `GTX10-pack-v1.2.zip` from [**this fork's Releases**](../../releases) and extract it **into `C:\Larp`** (replace files: `bin\larp.exe`, `bin\d3d12.dll` and `bin\shader-replace` are replaced). Each package only goes with the larp version named in its release: v1.2 and v1.1 with larp 1.3.1, v1.0 with larp 1.3.0.
 3. Run **`Jouer-GTX10.cmd`**. First run asks for:
    - language: **F**rench (default) or **E**nglish;
    - the game folder (the one with `game_scarlett_master.exe`): **open it in File Explorer and drag it into the black window**, then press Enter;
@@ -134,12 +137,20 @@ This fork is measured on a **GTX 1080 Ti**: **20–22 fps** in town, 1920x1080 o
 4. First launch: larp compiles about 60,000 pipelines for your card (counter at the top of the screen; **30 min to 2.5 hours**, once, and again after a driver update); then press Enter on the profile screen. In-game hitches go away once the scenery has been seen.
    During that wait 6 threads compile; in game only 2 (more crashed the driver). If the first launch crashes, set `GTX10_THREADS_MENU=2` in `config-gtx10.cmd` and run again: what is already compiled is kept.
 
+### Updating from v1.1
+
+Same larp (1.3.1): nothing to redo on its side.
+
+1. With the game closed, extract `GTX10-pack-v1.2.zip` **into `C:\Larp`**, replacing files. `config-gtx10.cmd`, `data\` (saves, settings) and `ambient-live.txt` are not touched.
+2. If you had put the FSR 4 DLL (HelixSR) in `bin\fsr\`: copy it back, the zip puts the FSR 3.1 one back ([above](#fsr-4-through-helixsr-optional-install-it-yourself)).
+3. Run `Jouer-GTX10.cmd`. The first start takes the usual time (about 3 min before being in game on a GTX 1080 Ti); larp remakes pipelines in the background, hence a few small hitches at first.
+
 ### Updating from v1.0
 
 The same steps work from the original pack.
 
 1. With the game closed, rename the old folder: `C:\Larp` → `C:\Larp-old`.
-2. Do steps 1 and 2 again with the new zips (larp 1.3.1, then the v1.1 package).
+2. Do steps 1 and 2 again with the new zips (larp 1.3.1, then the v1.2 package).
 3. Copy from `C:\Larp-old` into `C:\Larp`: `data\` (saves and settings), `cache\` (the list of pipelines already seen), `config-gtx10.cmd` and `ambient-live.txt`. Optional: `bin\meshemu\dump` and `bin\meshemu\cache`, so meshemu does not redo its conversions.
 4. In `config-gtx10.cmd`, remove `set "GTX10_OMBRES=far"` if you added it (recommended with v1.0): otherwise you stay on light shadows. `LARP_REFLEX=off` and `LARP_ONE_QUEUE=1` can stay. If `LARP_D3D12_DEBUG=1` is still there, remove it: it costs fps.
 5. Run `Jouer-GTX10.cmd`.

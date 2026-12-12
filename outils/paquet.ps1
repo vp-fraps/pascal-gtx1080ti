@@ -1,7 +1,7 @@
 param(
   [Parameter(Mandatory)][string]$Fsr,            # dossier des DLL AMD FSR 3.1 (FidelityFX SDK 2.4.0 : amd_fidelityfx_*_dx12.dll + license.md)
   [Parameter(Mandatory)][string]$MeshemuOutils,  # dossier tools d'une release meshemu (dxcompiler.dll, dxc-licenses, meshemu-conv-licenses.txt)
-  [string]$Version = '1.1'
+  [string]$Version = '1.2'
 )
 # Assemble le zip a publier en Release : les binaires compiles (compiler-larp.ps1, compiler-meshemu.ps1 -> paquet\bin),
 # les fichiers de jeu\ du depot, FSR et les DLL de DXC. Rien du jeu, aucun cache de pipelines.

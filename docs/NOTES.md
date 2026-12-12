@@ -307,6 +307,41 @@ Deux parties sur l'exe 1.3.1 + gel 8 (`d0eef2c`), même route jusqu'à la ville,
 
 **Exe d'essai** (`C:\Dev\essai-131-b\larp.exe`, MD5 `c97b785a997c3fd420d5902e8513bcc2`, avec le `shader-replace` d'`essai-131-gel8`) : le gel 8, la ligne des draws perdus par raison et la ligne F10 renommée. Même cache de shaders traduits et mêmes blobs que l'exe installé : ni `larp-shader` ni `shader_cache.rs` ni la description des pipelines ne changent ; seul le « warm manifest » est réécrit au premier lancement. Tests : `larp-core` 46, `larp-game` 75, `larp-gpu` 635 (+1), `larp-hle` 437, `larp-shader` 108 + intégration (`--skip gpu`, `LARP_DXIL` posé). Rien d'installé, jeu non lancé ; marche à suivre dans `C:\Dev\essai-131-b\ESSAIS.txt` (le geste du cache NVIDIA d'abord, puis A et B).
 
+## v1.2 (nuit du 12/12) : gardes contre la perte de la carte, fils du processeur
+
+Branche `v1.2` (depuis `v1.1`, même larp 1.3.1). Exe candidat : MD5 `89ab96cafb6458cdd5bb536f8ed376b2`, `d3d12.dll` et `shader-replace` inchangés (aucune source de meshemu ni de shader touchée).
+
+**Le plantage visé.** Chez le joueur, sur 1.3.1 : le jeu se ferme sur « host GPU device removed » (0x887A0006 / 0x887A0005), journal de Windows nvlddmkm 13 (Xid 13, « TEX LAYOUT ») puis 153 et 4101. Une session avec DRED disait « aucune liste en vol, hors de nos listes de commandes ». 4 plantages sur 12 sont venus 7 à 20 s après un changement d'upscaler. Non reproduit sans le joueur : 2 parties de 20 min (exe v1.1) à l'endroit d'un plantage, personnage qui court et tourne, 0 plantage.
+
+**Repris** (tous deux sous GPL-3.0, comme larp) :
+- **Copies « alias » revérifiées** : PR larp [#1998](https://github.com/larpcity/larp/pull/1998) (egemego, fusionnée en amont après la 1.3.1), appliquée telle quelle (`texture.rs`). Les dispositions des copies alias étaient gardées par l'adresse de la vue et resservaient quand la texture derrière avait changé ; elles sont maintenant refaites. Coupure : `LARP_ALIAS_RECHECK=0` (ajout de ce fork ; le journal dit au niveau info chaque copie refaite ou gardée).
+- **Envois FSR vérifiés** : `valid_dispatch` de [pascalvodka](https://github.com/CheatoOfficial/pascalvodka) (commit `146826e0`), porté à la main (`fsr.rs` a ici un champ `library` qui empêchait le patch de s'appliquer). Le runtime FSR ne vérifie pas les tailles : un envoi plus grand que les tailles données à la création du contexte (après un changement d'échelle ou d'upscaler) est écarté et compté (`SKIPPED`, avertissement à 1, 2, 3, 4 puis aux puissances de deux). Coupure : `LARP_FSR_CHECK=0`. Test : `invalid_upscale_dispatch_never_reaches_runtime`.
+- **Attente du tas de descripteurs** : la vague 7 de VODKA 0.6.0 (`f66e98a0`, skuza-oss, d'après recompdev) fait dormir `writers_done` après 320 tours. Ici en option, coupée : `LARP_FEED_WAIT_SLEEP=1`.
+- **Fils** : `LARP_LIST_THREADS` (traduction des listes, 8 au plus sinon) et `LARP_WIDE_THREADS` (ombres, 2 à 16 ; 2 à 6 sinon). Le lanceur les pose à 16 et 12 avec `GTX10_COEURS=1`, coupé par défaut. Les fils d'enregistrement du jeu restent bornés à 8 par le jeu lui-même.
+- Tous ces réglages sont dans `RUNTIME_ONLY` (`manifest.rs`) : les changer ne rend pas le cache des pipelines périmé.
+- Lu et non repris : le reste de VODKA 0.6.0 et de pascalvodka (étude : vague 8.1 déjà faite ici sans condition, réglages des cœurs hybrides, MMCSS non utilisé ; les tickets ouverts de pascalvodka relèvent de son paquet, pas du code).
+
+**Tests** : `cargo test -p larp-gpu --lib -- texture:: manifest:: heapfeed:: thin:: shadow:: fsr::` : 59 réussis.
+
+**Processeur, sur le parking** (sauvegarde de campagne, sortie 1920x1080, `balanced`, 30 s de pose puis 60 s de mesure ; « larp » = part du processeur prise par larp, « total » = toute la machine) :
+
+| Essai | larp | total | img/s |
+|---|---|---|---|
+| v1.1, référence 1 | 36,3 % | 39,5 % | 22,8 |
+| v1.1, `LARP_WAIT_SPIN_US=0` | 31,2 % | 34,4 % | 21,1 |
+| v1.1, `LARP_DEFER_LISTS=0` | 35,3 % | 38,5 % | 21,4 |
+| v1.1, référence 2 | 34,8 % | 38,3 % | 21,2 |
+| v1.1, sans les reprises de VODKA | 34,6 % | 37,8 % | 21,1 |
+| v1.2, référence 1 | 36,9 % | 40,2 % | 21,5 |
+| v1.2, `LARP_FEED_WAIT_SLEEP=1` | 36,8 % | 43,5 % | 22,1 |
+| v1.2, `GTX10_COEURS=1` (16 et 12 fils) | 37,1 % | 43,7 % | 21,3 |
+| v1.2, référence 2 | 39,2 % | 66 % (autre chose tournait) | 22,5 |
+
+- Pas de « mangeur » de processeur ici : les fils sans nom (le jeu) prennent environ 7 cœurs, les 8 fils `larp-list` environ 3,7. L'attente courte en boucle coûte environ 4 points de processeur pour un écart d'img/s dans le bruit ; gardée. `LARP_DEFER_LISTS=0` déplace le travail vers les fils du jeu sans le réduire.
+- La v1.2 ne coûte rien par rapport à la v1.1. Avec `GTX10_COEURS=1`, les fils de listes prennent plus (428 % au lieu de 367 %) sans img/s en plus : la carte reste le plafond.
+- Les deux gardes n'ont rien fait sur ce parking (0 copie refaite, 0 envoi écarté) : elles ne coûtent rien quand le cas ne se présente pas.
+- Sur ce parking, le processeur reste vers 40 %. Les 90 % vus par le joueur dépendent de la scène (ville, circulation) : non reproduits ici.
+
 ## larp 1.3.0 et 1.3.1-rc.3 : ce que le pack y gagnerait (lu le 10/12, rien de mesuré)
 
 Le pack est bâti sur larp 1.2.6-rc.1 (commit amont `6e1c82a2`). Depuis : 87 commits jusqu'à `v1.3.1-rc.3` (9/12, encore en test). Ce qui touche un joueur du pack :
