@@ -2,22 +2,24 @@
 
 *[Français](GUIDE.md)*
 
-This guide installs the GTX10 pack with no computer knowledge needed. Allow 10 minutes to install, then a long wait on the first launch.
+This guide installs the GTX10 pack, GTX 1080 Ti edition (v1.1), with no computer knowledge needed. Allow 10 minutes to install, then a long wait on the first launch.
+
+Already had v1.0? Go straight to [Updating from v1.0](#updating-from-v10).
 
 ## What you need
 
 - Windows 10 or 11.
-- An NVIDIA **GTX 1080** card: the only one tested. A 1070 or 1080 Ti should work, with no guarantee. A 1050 or a 1060 3 GB will not work (see the table in the [README](README.en.md#cards)).
+- An NVIDIA **GTX 1080 Ti** card: the one this pack is measured on. A 1080 or 1070 should work, with no guarantee. A 1050 or a 1060 3 GB will not work (see the table in the [README](README.en.md#cards)).
 - An up-to-date NVIDIA driver.
 - Your game, already installed: a folder that contains the file `game_scarlett_master.exe`, **unmodified**. AMRIATO's launcher modifies this file (there is then a `game_scarlett_master.exe.stock` next to it): larp will refuse that folder. If you use AMRIATO, keep a separate copy of the game that AMRIATO never ran.
 - **10 GB free** on drive C:.
 
 ## 1. Download the two files
 
-1. Open the pack's page: https://github.com/cicicitroen/pascal-gtx10/releases
-   Take the latest version (at the very top). Under its **Assets**, click the pack zip, **`GTX10-pack-v….zip`**.
-2. In the text of that same version, click the link to **larp**: it opens the larp version that goes with this pack (another version will not work).
-   Under its **Assets**, click the zip ending in **`-windows-FULL.zip`** (`larp-v…-windows-FULL.zip`).
+1. Open the pack's page: https://github.com/vp-fraps/pascal-gtx1080ti/releases
+   Take the latest version (at the very top, **v1.1**). Under its **Assets**, click the pack zip, **`GTX10-pack-v1.1.zip`**.
+2. In the text of that same version, click the link to **larp v1.3.1**: it opens the larp version that goes with this pack (another version will not work).
+   Under its **Assets**, click the Windows zip ending in **`-windows-FULL.zip`** (`larp-v1.3.1-windows-FULL.zip`).
 
 Both files land in your **Downloads** folder.
 
@@ -64,9 +66,28 @@ In the first minutes of play the picture may freeze for a moment when you reach 
 
 ## 6. Next times
 
-Double-click **`Jouer-GTX10.cmd`**, that's all. Start-up is quick.
+Double-click **`Jouer-GTX10.cmd`**, that's all. Start-up is quicker than the first. If it stays long every time, see below, "Every start is long".
 
 To quit: close the game window. If the black window stays open, close it too.
+
+## Updating from v1.0
+
+1. Close the game. Rename the `C:\Larp` folder to `C:\Larp-old` (right-click → **Rename**).
+2. Do steps 1 to 4 of this guide with the new files (larp **v1.3.1**, then the pack **v1.1**).
+3. Copy from `C:\Larp-old` to `C:\Larp`: the **`data`** folder (your saves and settings), the **`cache`** folder, and the files **`config-gtx10.cmd`** and **`ambient-live.txt`**.
+4. If you had added the line `set "GTX10_OMBRES=far"` to `config-gtx10.cmd`, remove it (otherwise you stay on "light" shadows).
+5. Double-click `Jouer-GTX10.cmd`.
+
+**The first launch after updating is long**: larp 1.3.1 translates everything again, the counter comes back as on the very first launch, sometimes for longer. Let it run. Once everything works, you can delete `C:\Larp-old`.
+
+## Far shadows
+
+In `F10`, the **Far shadows** line changes the sun's distant shadows, live:
+- **optimized** (the default): redrawn one frame in three, kept as they are in between;
+- **full**: redrawn every frame, slower;
+- **light**: without some distant objects, the fastest.
+
+In the city, "optimized" shadows are sometimes redrawn every frame, to be safe: no gain at those moments. For more frames per second in the city, choose **light**.
 
 ## Useful keys
 
@@ -87,7 +108,13 @@ The game keys (move, aim...) are in the [README](README.en.md#keys-keyboard--mou
   2. replace `GTX10_THREADS_MENU=6` with `GTX10_THREADS_MENU=2`;
   3. save and run again. The counter picks up where it stopped, but it takes longer.
 - **Wrong keyboard or language**: delete `C:\Larp\config-gtx10.cmd` and run again to be asked again.
-- **The picture is too slow**: `F10` → **Image** → lower the render scale. Another gain (~3 %): add the line `set "GTX10_OMBRES=far"` at the end of `C:\Larp\config-gtx10.cmd` (distant sun shadows lose the mesh objects; remove it to go back).
+- **The picture is too slow**: `F10` → **Image** → lower the render scale. Another gain, mostly in the city: `F10` → **Far shadows** → **light**.
+- **Every start is long** (the counter comes back every time, not only the first): the store where the NVIDIA driver keeps shaders is full (8 GB). With the game closed:
+  1. right-click the desktop → **NVIDIA Control Panel**;
+  2. on the left, **3D Settings** → **Manage 3D settings**, **Global Settings** tab;
+  3. **Shader Cache Size**: pick **100 GB** (or **Unlimited**), then **Apply**.
+  The next start is still long, the ones after are not.
+- **The game crashes where it held with v1.0**: add the line `set "LARP_DEFER_LISTS=0"` at the end of `C:\Larp\config-gtx10.cmd` and run again. It is the pack's newest setting; the others are turned off the same way (list in the [README](README.en.md#turning-a-setting-off)). Say so in an *Issue*.
 - **Your antivirus blocks `larp.exe` or `d3d12.dll`**: larp hooks into the game, which some antivirus programs dislike. If you took the files from the two pages in step 1, allow the `C:\Larp` folder in your antivirus.
 - **The game crashes after a few minutes (`DEVICE_HUNG`, `0x887A0006`)**: start it again. If it comes back, open a command window in `C:\Larp`, run `Jouer-GTX10.cmd dred` (slower, but the log names what crashed) and attach that log to an *Issue*.
 - **You updated the NVIDIA driver**: the counter comes back on the next launch. That is normal.

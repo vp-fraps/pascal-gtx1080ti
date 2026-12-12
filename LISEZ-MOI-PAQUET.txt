@@ -1,24 +1,26 @@
-Pack GTX10 pour larp - version GTX 1080 Ti (fork)
-=================================================
+Pack GTX10 pour larp - version GTX 1080 Ti (fork), v1.1
+=======================================================
 (English: README-GTX10.txt)
 
 Ce paquet vient du fork https://github.com/vp-fraps/pascal-gtx1080ti, pas du pack d'origine
-(https://github.com/cicicitroen/pascal-gtx10). Il va avec larp 1.3.0 (le pack d'origine v1.2 va avec 1.2.6).
-En plus du pack d'origine : son contre les gresillements (actif), lanceur avec manette et nettete de FSR
-(GTX10_NETTETE), densite de la foule et de la circulation dans F10. Detail : README du fork.
+(https://github.com/cicicitroen/pascal-gtx10). La v1.1 va avec larp 1.3.1 (la v1.0 avec larp 1.3.0,
+le pack d'origine v1.2 avec 1.2.6).
+En plus du pack d'origine, tout allume par defaut : ombres lointaines "optimisees" (une image sur trois,
+gelees entre deux ; ligne F10 > Ombres lointaines), son contre les gresillements, reglages repris de VODKA
+et de PR de larp, Reflex coupe, une seule file, shaders meshemu alleges, lanceur avec manette et nettete
+de FSR (GTX10_NETTETE), densite de la foule et de la circulation dans F10. Detail : README du fork.
 
 Cartes
-- Mesure sur une GTX 1080 Ti : environ 20 img/s en ville (sortie 1920x1080, echelle balanced),
-  22 avec les reglages conseilles plus bas.
+- Mesure seulement sur une GTX 1080 Ti (sortie 1920x1080, echelle balanced).
 - Pack d'origine teste sur une GTX 1080 8 Go : 15 a 22 img/s.
 - GTX 1070 Ti, 1070 : devrait marcher en theorie, sans garantie.
 - GTX 1060 6 Go : peu probable. GTX 1060 3 Go, 1050 Ti, 1050 : ne marchera pas
   (le jeu occupe environ 5 Go de memoire video).
 
 Installation (guide pas a pas : GUIDE.md sur la page du pack)
-1. Telecharger larp-v1.3.0-windows-FULL.zip (https://github.com/larpcity/larp/releases/tag/v1.3.0)
-   et l'extraire dans C:\ (il contient deja un dossier Larp -> C:\Larp). Un SSD de preference (tests faits
-   sur SSD) ; un autre lecteur marche aussi (D:\Larp... : remplacer C: par sa lettre dans la suite).
+1. Telecharger larp-v1.3.1-windows-FULL.zip (https://github.com/larpcity/larp/releases/tag/v1.3.1,
+   la version Windows NVIDIA) et l'extraire dans C:\ (il contient deja un dossier Larp -> C:\Larp).
+   Un SSD de preference ; un autre lecteur marche aussi (D:\Larp... : remplacer C: par sa lettre dans la suite).
 2. Extraire ce zip DANS C:\Larp (remplacer les fichiers : bin\larp.exe, bin\d3d12.dll et bin\shader-replace sont remplaces).
 3. Lancer Jouer-GTX10.cmd. Au premier lancement il demande :
    - la langue : F = francais (defaut), E = english ;
@@ -29,31 +31,43 @@ Installation (guide pas a pas : GUIDE.md sur la page du pack)
    - les commandes : C = clavier-souris, M = manette (ses boutons a l'ecran).
    Reponses gardees dans config-gtx10.cmd (le supprimer pour reposer les questions).
 
+Mise a jour depuis la v1.0
+1. Jeu ferme, renommer C:\Larp en C:\Larp-old.
+2. Refaire les etapes 1 et 2 (larp 1.3.1, puis ce zip).
+3. Recopier de C:\Larp-old dans C:\Larp : data\ (sauvegardes, reglages), cache\, config-gtx10.cmd et
+   ambient-live.txt. Facultatif : bin\meshemu\dump et bin\meshemu\cache.
+4. Dans config-gtx10.cmd, retirer set "GTX10_OMBRES=far" s'il y est (sinon : ombres allegees).
+
 Premier lancement
 - larp compile environ 60 000 pipelines pour la carte (compteur en haut de l'ecran) : de 30 min a 2 h 30,
   une seule fois (et apres une mise a jour du pilote). Puis ecran "Selecteur de profil" : Entree.
+- Apres une mise a jour depuis la v1.0, larp 1.3.1 retraduit tout : aussi long qu'un premier lancement,
+  parfois plus. "Jouer-GTX10.cmd precompile" le fait sans entrer en jeu.
 - Pendant cette attente 6 threads compilent, en jeu 2. Si le premier lancement plante : mettre
   GTX10_THREADS_MENU=2 dans config-gtx10.cmd et relancer (ce qui est compile est garde).
 - Les gels de quelques secondes en jeu disparaissent une fois les decors vus une fois.
+- Si CHAQUE demarrage reste long : le cache de shaders du pilote NVIDIA est plein (8 Go). Jeu ferme :
+  Panneau de configuration NVIDIA > Parametres 3D > Gerer les parametres 3D > Parametres globaux >
+  Taille du cache du shader : 100 Go ou Illimitee, puis Appliquer.
 - Rien du jeu n'est fourni ni modifie.
 - Manette : GTX10_MANETTE=1 dans config-gtx10.cmd (ligne a ajouter si elle manque) = boutons de la manette
   a l'ecran. Manette PlayStation : ajouter SDL3.dll (SDL 3) dans bin\. Manette Xbox : rien d'autre a faire.
 
 En jeu
-- F10 : menu de larp (graphismes, echelle de rendu, langue, commandes). Apres F10, appuyer sur F6 pour
-  rendre la souris au jeu.
+- F10 : menu de larp (graphismes, echelle de rendu, ombres lointaines, langue, commandes). Apres F10,
+  appuyer sur F6 pour rendre la souris au jeu.
+- F10 > Ombres lointaines : optimisees (defaut), completes ou allegees (le plus rapide, surtout en ville :
+  la, si le gel ne reconnait pas l'image, les ombres optimisees sont redessinees a chaque image, sans gain).
 - F9 : panneau de performance.
 - ambient-live.txt : reglages de la lumiere, pris en compte sans relancer (voir docs\REGLAGES.md du depot).
 - Pour quitter : fermer la fenetre du jeu.
 
-Reglages conseilles sur GTX 1080 Ti : ajouter ces lignes dans config-gtx10.cmd (+10 % d'img/s ensemble,
-mesures avec ce paquet) :
-  set "GTX10_OMBRES=far"     +6 a 8 % (les ombres du soleil au loin perdent les objets en mesh)
-  set "LARP_REFLEX=off"      +5 %
-  set "LARP_ONE_QUEUE=1"     +4 a 5 %
+Couper un reglage du pack : ajouter sa ligne dans config-gtx10.cmd (liste dans les commentaires de
+Jouer-GTX10.cmd et dans le README). Si le jeu plante, d'abord :  set "LARP_DEFER_LISTS=0"
 Echelle conseillee : balanced (F10 > Picture). Plus bas, on gagne peu.
-Prerequis : Windows 10/11 64 bits, pilote NVIDIA recent (teste : 581.80), processeur avec AVX2
-(d3d12.dll), 32 Go de RAM testes (pack d'origine), environ 8 Go libres sur le disque (les pipelines grossissent en jouant).
+Prerequis : Windows 10/11 64 bits, pilote NVIDIA recent, processeur avec AVX2 (d3d12.dll),
+32 Go de RAM testes et pilote 581.80 (pack d'origine), environ 8 Go libres sur le disque (les pipelines
+grossissent en jouant).
 
 Sources, scripts de compilation et mesures : https://github.com/vp-fraps/pascal-gtx1080ti
 (fork de https://github.com/cicicitroen/pascal-gtx10)
