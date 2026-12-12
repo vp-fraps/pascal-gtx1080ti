@@ -53,6 +53,7 @@ Measured on a GTX 1080 Ti, 1920x1080 output, `balanced` scale (0.58), same save 
 
 - **Scale**: `upscaler_mode = balanced` (F10 > Picture). Lower gains little: the card is limited by the number of objects drawn more than by pixels. Scale 0.5 with `GTX10_NETTETE=0.2` adds about +12 %, with a softer picture.
 - **1280x720 output**: +12 %, but the picture is much blurrier.
+- **Lens flares** (F10 > Picture): off in the settings v1.2 writes at install; they draw a star and a rainbow patch around lamps, blinding at night. After an update, turn them off by hand.
 - **Frame generation** (F10): smoother to the eye, but a trail behind the car when driving fast.
 
 Measured **with no effect** on this card: the game's "untested" settings (distances, grass, vehicles, global illumination…), textures one level down, processor thread settings, cutting more shadows than `far`, cutting the game's programs (whatever weighs shows on screen), larp 1.3.1 at 0.58. No crash in more than 110 measuring launches.

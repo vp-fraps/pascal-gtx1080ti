@@ -53,6 +53,7 @@ Mesurés sur une GTX 1080 Ti, sortie 1920x1080, échelle `balanced` (0.58), mêm
 
 - **Échelle** : `upscaler_mode = balanced` (F10 > Picture). Plus bas, on gagne peu : la carte est limitée par le nombre d'objets dessinés plus que par les pixels. L'échelle 0.5 avec `GTX10_NETTETE=0.2` ajoute environ +12 %, pour une image plus douce.
 - **Sortie en 1280x720** : +12 %, mais l'image est nettement plus floue.
+- **Reflets d'objectif** (F10 > Image) : désactivés dans les réglages posés par la v1.2 à l'installation ; ils dessinent une étoile et une tache arc-en-ciel autour des lampes, éblouissantes la nuit. Après une mise à jour, les couper à la main.
 - **Génération d'images** (F10) : plus fluide à l'œil, mais une traînée derrière la voiture quand on roule vite.
 
 Mesuré **sans effet** sur cette carte : les réglages « non testés » du jeu (distances, herbe, véhicules, illumination globale…), les textures un cran plus bas, les réglages des fils du processeur, couper plus d'ombres que `far`, couper des programmes du jeu (ce qui pèse se voit à l'écran), larp 1.3.1 à 0.58. Aucun plantage sur plus de 110 lancements de mesure.
