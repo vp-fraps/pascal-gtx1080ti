@@ -126,7 +126,7 @@
 //! write that goes up to the card buffer (`crate::watch::our_write`), ahead
 //! of the submission.
 
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 
 use crate::host::HostList;
@@ -982,6 +982,87 @@ fn trusted(
     (held, proofs)
 }
 
+/// The readers' view's per-cascade constants that `farbias=` may scale
+/// (words 68..84: depth bias, then two constants by cascade, then four the
+/// title fills alike); trial of 12/12/2026, the farthest cascade's bias being
+/// about 2 m against centimetres for the others.
+const BIAS_FROM: usize = 68;
+const BIAS_TO: usize = 84;
+const ONE: u32 = 0x3f80_0000;
+static BIAS: [AtomicU32; BIAS_TO - BIAS_FROM] = [const { AtomicU32::new(ONE) }; BIAS_TO - BIAS_FROM];
+/// Readers' views whose constants `biased` wrote (said at 1, 100, 10000...).
+static BIASED: AtomicU64 = AtomicU64::new(0);
+
+/// `farbias=71:0.1,75:0.5` (live file) or `LARP_SHADOW_FAR_BIAS` at start:
+/// each word of 68..84 named is multiplied by its factor in the readers'
+/// views the far freeze deals with; words not named go back to 1. `0` or
+/// empty: all back to the title's.
+pub(crate) fn set_bias(value: &str) {
+    let mut wanted = [1.0f32; BIAS_TO - BIAS_FROM];
+    for part in value.split(',').map(str::trim).filter(|p| !p.is_empty() && *p != "0") {
+        let Some((w, f)) = part.split_once(':') else {
+            tracing::warn!(part, "farbias: not word:factor, not used");
+            continue;
+        };
+        match (w.trim().parse::<usize>(), f.trim().parse::<f32>()) {
+            (Ok(w), Ok(f)) if (BIAS_FROM..BIAS_TO).contains(&w) && f.is_finite() && f >= 0.0 => wanted[w - BIAS_FROM] = f,
+            _ => tracing::warn!(part, "farbias: a word from 68 to 83 and a factor of 0 or more expected, not used"),
+        }
+    }
+    for (cell, f) in BIAS.iter().zip(wanted) {
+        cell.store(f.to_bits(), Relaxed);
+    }
+    tracing::info!(?wanted, "shadows: far cascades' constants scaled (words 68..84): updated live");
+}
+
+fn bias_from_env() {
+    static READ: std::sync::Once = std::sync::Once::new();
+    READ.call_once(|| {
+        if let Ok(v) = std::env::var("LARP_SHADOW_FAR_BIAS") {
+            set_bias(&v);
+        }
+    });
+}
+
+/// The words 68..84 of `block` scaled as `BIAS` says, written in title
+/// memory if they are not those there (and the title did not write the place
+/// again), kept in `dealt.now`.
+fn biased(block: &Block, dealt: &mut Dealt) {
+    bias_from_env();
+    let mut wanted = [0u32; BIAS_TO - BIAS_FROM];
+    for (k, out) in wanted.iter_mut().enumerate() {
+        let title = block.words[BIAS_FROM + k];
+        let f = f32::from_bits(BIAS[k].load(Relaxed));
+        *out = if f == 1.0 { title } else { (f32::from_bits(title) * f).to_bits() };
+    }
+    if wanted[..] == dealt.now[BIAS_FROM..BIAS_TO] {
+        return;
+    }
+    let place = block.address as usize + BIAS_FROM * 4;
+    let len = (BIAS_TO - BIAS_FROM) * 4;
+    let mut now = [0u8; (BIAS_TO - BIAS_FROM) * 4];
+    {
+        let _read = crate::safecopy::step();
+        crate::host::copy_mapped(now.as_mut_ptr(), place as *const u8, len, false);
+    }
+    let same = now
+        .chunks_exact(4)
+        .zip(&dealt.now[BIAS_FROM..BIAS_TO])
+        .all(|(b, w)| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) == *w);
+    if !same {
+        return;
+    }
+    let bytes: Vec<u8> = wanted.iter().flat_map(|w| w.to_le_bytes()).collect();
+    crate::watch::our_write(place, len, || {
+        crate::host::write_mapped(place as *mut u8, bytes.as_ptr(), len);
+    });
+    dealt.now[BIAS_FROM..BIAS_TO].copy_from_slice(&wanted);
+    let n = BIASED.fetch_add(1, Relaxed) + 1;
+    if n == 1 || n == 100 || n % 10_000 == 0 {
+        tracing::info!(views = n, "shadows: far cascades' constants scaled in readers' views");
+    }
+}
+
 /// At the submission of a list that binds the readers' view `block` (bound
 /// in `frame`): its far cascades are given the drawings the card holds,
 /// moved to its own frame's camera (where the title's words are those
@@ -993,6 +1074,7 @@ fn submitted(block: &Block, far: usize, frame: u64) {
     if dealt.gone {
         return;
     }
+    biased(block, &mut dealt);
     let card = *CARD.lock().unwrap_or_else(|e| e.into_inner());
     let (found, near_changes) = {
         let near = NEAR.lock().unwrap_or_else(|e| e.into_inner());
@@ -1041,7 +1123,9 @@ fn submitted(block: &Block, far: usize, frame: u64) {
              cascades of views); from here on they move views as the centred ones do"
         );
     }
-    let (out, left, most) = moved(&block.words, &first, &held, far);
+    let (mut out, left, most) = moved(&block.words, &first, &held, far);
+    // The cascades' constants as `biased` left them.
+    out[BIAS_FROM..BIAS_TO].copy_from_slice(&dealt.now[BIAS_FROM..BIAS_TO]);
     if let Some(why) = left {
         if first_time {
             count(why);

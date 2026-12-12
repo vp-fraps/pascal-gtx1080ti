@@ -68,6 +68,7 @@ pub(crate) fn set_live(key: &str, value: &str) {
             tiles_barrier_cell().store(on, Ordering::Relaxed);
             tracing::info!(on, "global UAV barriers around tiled_lighting:CS_MaterialTilesInitial: updated live");
         }
+        "farbias" => crate::shadowfreeze::set_bias(value),
         _ => {}
     }
 }
