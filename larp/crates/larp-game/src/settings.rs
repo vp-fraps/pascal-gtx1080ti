@@ -437,6 +437,9 @@ pub const SETTINGS: &[Setting] = &[
         target: Target::UpscalerScale,
         choices: &[
             c("native", 1.0),
+            // Patch GTX 10: 0.9 (1728x976 from 1920x1080), the render size another GTX 10 pack starts with,
+            // to pick in the menu or settings.ini (a bare number is refused there).
+            c("0.9", 0.9),
             c("ultra quality", 0.77),
             c("quality", 2.0 / 3.0),
             c("balanced", 0.58),
