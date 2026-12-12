@@ -934,7 +934,13 @@ fn workers() -> &'static Workers {
         more: std::sync::Condvar::new(),
     });
     STARTED.call_once(|| {
-        let n = std::thread::available_parallelism().map_or(4, |n| n.get() / 4).clamp(2, 6);
+        let mut n = std::thread::available_parallelism().map_or(4, |n| n.get() / 4).clamp(2, 6);
+        // GTX10 pack: `LARP_WIDE_THREADS=<n>` (2 to 16) for CPUs of many slow
+        // cores; unset keeps the count above.
+        if let Some(asked) = std::env::var("LARP_WIDE_THREADS").ok().and_then(|v| v.trim().parse::<usize>().ok()) {
+            n = asked.clamp(2, 16);
+            tracing::info!(threads = n, "wide jobs: threads as asked (LARP_WIDE_THREADS)");
+        }
         for i in 0..n {
             let _ = std::thread::Builder::new().name(format!("larp-wide-{i}")).spawn(move || {
                 crate::host::frame_thread();

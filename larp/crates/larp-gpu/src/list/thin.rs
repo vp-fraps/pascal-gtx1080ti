@@ -475,6 +475,11 @@ fn threads() -> usize {
     // logical CPUs all but two: on 6 cores / 12 threads 10 beat 8 in every
     // pair and 12 tied 10, and 4 lost the whole gain (larpcity/larp#2837).
     let most = if cpus <= 12 { 10 } else { 8 };
+    // GTX10 pack: `LARP_LIST_THREADS=<n>` asks for n (1 to all but two, at
+    // most MOST_THREADS), for CPUs of many slow cores; unset keeps the above.
+    if let Some(n) = std::env::var("LARP_LIST_THREADS").ok().and_then(|v| v.trim().parse::<usize>().ok()) {
+        return n.clamp(1, cpus.saturating_sub(2).clamp(1, MOST_THREADS));
+    }
     cpus.saturating_sub(2).clamp(1, most)
 }
 

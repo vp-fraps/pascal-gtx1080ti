@@ -787,14 +787,26 @@ fn writers_done(generation: usize) {
         spins += 1;
         if spins < 64 {
             std::hint::spin_loop();
-        } else {
+        } else if spins < 320 || !feed_wait_sleep() {
             since.get_or_insert_with(std::time::Instant::now);
             std::thread::yield_now();
+        } else {
+            // GTX10 pack, from VODKA 0.6.0 (skuza-oss/vodka f66e98a0, after
+            // recompdev, its issue #266): past the yields, 1 ms sleeps, so a
+            // waiting submission stops holding a core.
+            since.get_or_insert_with(std::time::Instant::now);
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
     }
     if let Some(since) = since {
         waited_long(since.elapsed());
     }
+}
+
+/// `LARP_FEED_WAIT_SLEEP=1`: [`writers_done`] sleeps past its yields.
+fn feed_wait_sleep() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch::on("LARP_FEED_WAIT_SLEEP"))
 }
 
 /// A submission waits this long or more for title writers only when one of
