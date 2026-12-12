@@ -17,6 +17,8 @@ Il s'installe en trois gestes : [pas à pas plus bas](#installer-pas-à-pas) ; d
 
 Tout est dans la branche `main`. Depuis la v1.1, **tout ce qui suit est allumé par défaut** par le lanceur, sauf mention ; chaque réglage se coupe par une ligne dans `config-gtx10.cmd`, donnée en commentaire dans [`jeu/Jouer-GTX10.cmd`](jeu/Jouer-GTX10.cmd) (et [plus bas](#couper-un-réglage)).
 
+**Végétation complète** (v1.2) : les feuillages des arbres, les haies et les buissons sont dessinés, alors que les v1.0 et v1.1 écartaient les 34 programmes les plus lourds (arbres sans feuilles, issues #7 et #8). Coût mesuré sur une GTX 1080 Ti : environ 10 % d'images par seconde (19,0 contre 21 img/s ; 3 à 6 ms de carte par image). La première fois, ces programmes se compilent en jouant (petits gels). `set "GTX10_FEUILLES=0"` reprend le comportement de la v1.1.
+
 **Lanceur**
 - **Manette** : le lanceur demande « Clavier-souris ou Manette » ; avec la manette, ce sont ses boutons qui s'affichent à l'écran (proposé au pack d'origine).
 - **Netteté de FSR** : `GTX10_NETTETE=0.2` (de `off` à `1`, 0.5 par défaut) pour une image plus douce (proposé au pack d'origine).
@@ -65,6 +67,7 @@ Le lanceur allume les réglages du pack seulement s'ils ne sont pas déjà posé
 
 | Réglage (défaut) | Pour le couper |
 |---|---|
+| végétation complète (v1.2) | `set "GTX10_FEUILLES=0"` (arbres sans feuilles, comme la v1.1 : environ +10 % d'img/s) |
 | ombres lointaines « optimisées » | `set "GTX10_OMBRES=off"` (complètes) ou `far` (allégées), ou F10 > Ombres lointaines |
 | Reflex coupé, une seule file | `set "LARP_REFLEX=on"`, `set "LARP_ONE_QUEUE=0"` |
 | shaders « corner » allégés de meshemu | `set "MESHEMU_CORNER_SET=off"` |

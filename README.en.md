@@ -17,6 +17,8 @@ It installs in three steps: [step by step below](#install-step-by-step); from v1
 
 Everything is in the `main` branch. Since v1.1, **everything below is on by default** in the launcher, unless stated; each setting is turned off by one line in `config-gtx10.cmd`, given as a comment in [`jeu/Jouer-GTX10.cmd`](jeu/Jouer-GTX10.cmd) (and [below](#turning-a-setting-off)).
 
+**Full vegetation** (v1.2): tree foliage, hedges and bushes are drawn, where v1.0 and v1.1 left out the 34 heaviest programs (trees without leaves, issues #7 and #8). Cost measured on a GTX 1080 Ti: about 10 % of frames per second (19.0 against 21 fps; 3 to 6 ms of card time per frame). The first time, these programs compile while playing (short freezes). `set "GTX10_FEUILLES=0"` gives the v1.1 behaviour back.
+
 **Launcher**
 - **Gamepad**: the launcher asks "Keyboard and mouse or Gamepad"; with the gamepad, its buttons are shown on screen (offered to the original pack).
 - **FSR sharpening**: `GTX10_NETTETE=0.2` (from `off` to `1`, 0.5 by default) for a softer picture (offered to the original pack).
@@ -65,6 +67,7 @@ The launcher turns the pack's settings on only if they are not set already. To t
 
 | Setting (default) | To turn it off |
 |---|---|
+| full vegetation (v1.2) | `set "GTX10_FEUILLES=0"` (trees without leaves, as in v1.1: about +10 % fps) |
 | "optimized" far shadows | `set "GTX10_OMBRES=off"` (full) or `far` (light), or F10 > Far shadows |
 | Reflex off, one queue | `set "LARP_REFLEX=on"`, `set "LARP_ONE_QUEUE=0"` |
 | meshemu's lighter "corner" shaders | `set "MESHEMU_CORNER_SET=off"` |

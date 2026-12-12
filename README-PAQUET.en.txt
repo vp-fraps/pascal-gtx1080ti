@@ -5,7 +5,9 @@ GTX10 pack for larp - GTX 1080 Ti edition (fork), v1.2
 This package comes from the fork https://github.com/vp-fraps/pascal-gtx1080ti, not from the original pack
 (https://github.com/cicicitroen/pascal-gtx10). The fork's v1.2 goes with larp 1.3.1, like v1.1
 (v1.0 with larp 1.3.0; the original pack v1.2, a different package, with 1.2.6).
-New in v1.2: two guards against "losing the card" (game closes, "device removed"): "alias" copies
+New in v1.2: all vegetation is drawn (tree leaves, hedges, bushes), about -10 % fps;
+set "GTX10_FEUILLES=0" in config-gtx10.cmd gives back the v1.1 trees without leaves. The first
+time, these programs compile while playing (short freezes). And two guards against "losing the card" (game closes, "device removed"): "alias" copies
 redone when the texture changed (larp PR #1998) and FSR dispatches larger than expected skipped (taken
 from pascalvodka). They ran in game with no change to the picture or the speed; that they prevent this
 crash is not proven yet. GTX10_COEURS=1 option for CPUs with more than 8 cores (off by default, no gain
