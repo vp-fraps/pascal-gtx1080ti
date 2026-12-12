@@ -143,6 +143,14 @@ rem Memoire des mips regardee une fois par image (PR larp #3035). Pour couper : 
 if not defined LARP_MIPS_TRIM_ONCE set "LARP_MIPS_TRIM_ONCE=1"
 rem Attentes du jeu : 50 microsecondes de boucle avant de dormir. Pour couper : LARP_WAIT_SPIN_US=0.
 if not defined LARP_WAIT_SPIN_US set "LARP_WAIT_SPIN_US=50"
+rem === Ajouts de la v1.2 ===
+rem Contre la perte de la carte (Xid 13), allumes dans larp.exe : copies "alias" refaites quand la texture a change
+rem (PR larp #1998), envois FSR plus grands que leur contexte ecartes (repris de pascalvodka). Pour couper :
+rem LARP_ALIAS_RECHECK=0, LARP_FSR_CHECK=0. Le journal dit quand l'un d'eux agit.
+rem Processeur a beaucoup de coeurs : GTX10_COEURS=1 donne 16 fils a la traduction des listes et 12 aux ombres
+rem (8 et 6 sinon). Coupe par defaut : aucun gain mesure sur une GTX 1080 Ti a l'arret ; a essayer en ville.
+if "%GTX10_COEURS%"=="1" if not defined LARP_LIST_THREADS set "LARP_LIST_THREADS=16"
+if "%GTX10_COEURS%"=="1" if not defined LARP_WIDE_THREADS set "LARP_WIDE_THREADS=12"
 if /i "%~1"=="precompile" set "LARP_PRELOAD=1"
 if /i "%~1"=="dred" set "LARP_D3D12_DRED=1"
 rem Lumiere indirecte de substitution (sans RT materiel, les interieurs seraient noirs). Reglages en direct dans
@@ -237,6 +245,8 @@ if errorlevel 2 ( set "MANETTE=1" ) else ( set "MANETTE=0" )
   echo rem Les autres reglages du pack sont allumes par Jouer-GTX10.cmd ; pour en couper un, ajouter ici la ligne donnee dans ses commentaires, par exemple :
   echo rem The pack's other settings are on in Jouer-GTX10.cmd; to turn one off, add here the line given in its comments, for instance:
   echo rem set "LARP_DEFER_LISTS=0"
+  echo rem Processeur a plus de 8 coeurs : retirer "rem" pour plus de fils / more than 8 cores: remove "rem" for more threads
+  echo rem set "GTX10_COEURS=1"
 )
 echo %Q_FAIT%
 exit /b 0
