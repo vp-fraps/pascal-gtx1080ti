@@ -180,6 +180,10 @@ struct Runtime {
     library: ffx::Library,
     /// One caller at a time (`crate::ffx::Api`).
     context: Mutex<ffx::Context>,
+    /// The sizes the context was made for: a dispatch past them is not
+    /// passed to the runtime ([`valid_dispatch`]).
+    max_render: [u32; 2],
+    max_upscale: [u32; 2],
 }
 
 // SAFETY: the runtime's handle, used under its lock.
@@ -324,7 +328,8 @@ pub(crate) fn create(library: ffx::Library, desc: *const u8) -> (Context, u32) {
         "{name}: the title's upscaler context made"
     );
     *RUNNING[library as usize].lock().unwrap_or_else(|e| e.into_inner()) = running;
-    (Context { runtime: Some(Arc::new(Runtime { library, context: Mutex::new(context) })) }, ffx::OK)
+    let runtime = Runtime { library, context: Mutex::new(context), max_render: title.max_render, max_upscale: title.max_upscale };
+    (Context { runtime: Some(Arc::new(runtime)) }, ffx::OK)
 }
 
 /// `ffxQuery` on an FSR context: the jitter phase count, jitter offset and
@@ -395,6 +400,50 @@ pub(crate) fn card_name(library: ffx::Library) -> &'static str {
 /// host list and host resources in place of the title's (each described as
 /// the host texture is, the runtime's views being made of it), and the
 /// layer's sharpening ([`crate::sharpen`]; the title asks none).
+/// Whether a dispatch may be passed to the runtime: sizes not zero and
+/// within the context's (a limit of zero is not checked: the title gave
+/// none), an output size of zero (the runtime's own) allowed, and the
+/// jitter and motion vector scale finite. The runtime does not check them.
+/// GTX10 pack: from CheatoOfficial/pascalvodka 146826e0 (GPL-3.0);
+/// `LARP_FSR_CHECK=0` passes every dispatch as before.
+fn valid_dispatch(
+    render: [u32; 2],
+    upscale: [u32; 2],
+    max_render: [u32; 2],
+    max_upscale: [u32; 2],
+    jitter: [f32; 2],
+    scale: [f32; 2],
+) -> bool {
+    let fits = |size: [u32; 2], limit: [u32; 2]| {
+        !size.contains(&0) && size.into_iter().zip(limit).all(|(n, max)| max == 0 || n <= max)
+    };
+    fits(render, max_render)
+        && (upscale == [0, 0] || fits(upscale, max_upscale))
+        && jitter.into_iter().chain(scale).all(f32::is_finite)
+}
+
+fn fsr_check() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_FSR_CHECK").map_or(true, |v| v.trim() != "0"))
+}
+
+#[test]
+fn invalid_upscale_dispatch_never_reaches_runtime() {
+    let render = [960, 540];
+    let output = [1920, 1080];
+    let check = |r, o, j, v| valid_dispatch(r, o, [1280, 720], output, j, v);
+    assert!(check(render, output, [0.0; 2], [960.0, 540.0]));
+    assert!(check(render, [0, 0], [0.0; 2], [1.0; 2]));
+    assert!(!check([0, 540], output, [0.0; 2], [1.0; 2]));
+    assert!(!check([1281, 720], output, [0.0; 2], [1.0; 2]));
+    assert!(!check(render, [1920, 1081], [0.0; 2], [1.0; 2]));
+    assert!(!check(render, [0, 1080], [0.0; 2], [1.0; 2]));
+    assert!(!check(render, output, [f32::NAN, 0.0], [1.0; 2]));
+    assert!(!check(render, output, [0.0; 2], [1.0, f32::INFINITY]));
+    assert!(valid_dispatch([3840, 2160], [7680, 4320], [0, 0], [0, 0], [0.0; 2], [1.0; 2]));
+    assert!(!valid_dispatch([0, 2160], [7680, 4320], [0, 0], [0, 0], [0.0; 2], [1.0; 2]));
+}
+
 pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_list: This) -> u32 {
     let _zone = larp_tracy::zone!("upscaler: FSR dispatch");
     // SAFETY: the title's description of this type.
@@ -404,6 +453,26 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
         return ffx::ERROR;
     };
     let Some(api) = ffx::api(runtime.library) else { return ffx::ERROR };
+    if fsr_check()
+        && !valid_dispatch(title.render, title.upscale, runtime.max_render, runtime.max_upscale, title.jitter, title.vectors_scale)
+    {
+        SKIPPED.fetch_add(1, Relaxed);
+        static BAD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = BAD.fetch_add(1, Relaxed) + 1;
+        if n <= 4 || n.is_power_of_two() {
+            tracing::warn!(
+                times = n,
+                render = ?title.render,
+                upscale = ?title.upscale,
+                max_render = ?runtime.max_render,
+                max_upscale = ?runtime.max_upscale,
+                jitter = ?title.jitter,
+                vectors_scale = ?title.vectors_scale,
+                "FSR: a dispatch of no size, past the context's sizes or not finite was not passed to the runtime (LARP_FSR_CHECK)"
+            );
+        }
+        return ffx::ERROR;
+    }
     let mut code = ffx::ERROR;
     let mut ran = false;
     crate::list::with_state(title_list, |list, state| {

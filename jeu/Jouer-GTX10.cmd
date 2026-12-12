@@ -55,6 +55,8 @@ rem 34 programmes mesh les plus lourds ecartes (arbres, traces, leurs ombres res
 set "LARP_LEAVE_OUT=731a39171b568298,0689ff63c4110813,0bd4d80ad23b106b,0f50af1be3633c5d,0f879447719307b5,1b452f915a65af31,1da5c48360826443,1fa93fcea4869fa8,21bd00836e1dfae5,2261729d62078bd2,2eae3bf926b79044,42b6510162772158,43f1eb1e02831859,45f081396c2c59ba,5611868d96681884,65f77591e75b781c,66516eaaae261850,89a622617919c92a,93b71ecaee341239,969b0dc13fe4d6a0,99f5de5ca3f68845,adc5c689b0552cc2,b70dfc8aaa0649f6,cf9a75aeef0b1088,d1851dbae229da40,d62bc405f614313a,d9b6b0349db3f236,e448056c76f7cba9,e4bb2bfc0f37588a,f607be37ee4fba77,f9c79a2d484bd75a,fca4fd326dbece4d,fcb7cd662bb7c0fb,ff2afa5e9a460ff0"
 rem GTX10_FEUILLES=1 dans config-gtx10.cmd : garde ces programmes (feuillages des arbres...), au prix d'img/s ; compiles en jouant la 1re fois.
 if "%GTX10_FEUILLES%"=="1" set "LARP_LEAVE_OUT="
+rem Essai : GTX10_FEUILLES_SANS=hash,hash dans config-gtx10.cmd remplace la liste ci-dessus (ne retire que ceux-la).
+if defined GTX10_FEUILLES_SANS set "LARP_LEAVE_OUT=%GTX10_FEUILLES_SANS%"
 rem Upscaler FSR 3.1 d'AMD (bin\fsr) a la place du FSR4 du jeu (image noire). Echelle : F10 > Image > Upscaler mode.
 set "LARP_FSR_PATH=%LARP_ROOT%\bin\fsr"
 set "LARP_UPSCALER=fsr"
