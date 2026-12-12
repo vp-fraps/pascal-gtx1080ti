@@ -151,6 +151,9 @@ rem Processeur a beaucoup de coeurs : GTX10_COEURS=1 donne 16 fils a la traducti
 rem (8 et 6 sinon). Coupe par defaut : aucun gain mesure sur une GTX 1080 Ti a l'arret ; a essayer en ville.
 if "%GTX10_COEURS%"=="1" if not defined LARP_LIST_THREADS set "LARP_LIST_THREADS=16"
 if "%GTX10_COEURS%"=="1" if not defined LARP_WIDE_THREADS set "LARP_WIDE_THREADS=12"
+rem Generation d'images (F10), a l'essai : LARP_FG_TURN_RESET=8 dans config-gtx10.cmd. Quand la camera tourne de plus
+rem de 8 degres entre deux vraies images, les images generees montrent la vraie image au lieu d'une image etiree
+rem (blocs etires sur un coup de souris ou un virage serre). Coupe par defaut ; sans effet sans generation d'images.
 if /i "%~1"=="precompile" set "LARP_PRELOAD=1"
 if /i "%~1"=="dred" set "LARP_D3D12_DRED=1"
 rem Lumiere indirecte de substitution (sans RT materiel, les interieurs seraient noirs). Reglages en direct dans

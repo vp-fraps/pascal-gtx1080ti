@@ -342,6 +342,18 @@ Branche `v1.2` (depuis `v1.1`, même larp 1.3.1). Exe candidat : MD5 `89ab96cafb
 - Les deux gardes n'ont rien fait sur ce parking (0 copie refaite, 0 envoi écarté) : elles ne coûtent rien quand le cas ne se présente pas.
 - Sur ce parking, le processeur reste vers 40 %. Les 90 % vus par le joueur dépendent de la scène (ville, circulation) : non reproduits ici.
 
+## Reprises de pascalvodka (12/12, branche `essai-reprises-vodka`)
+
+Le joueur a vu deux choses chez [pascalvodka](https://github.com/CheatoOfficial/pascalvodka) (GPL-3.0, comme larp et ce fork) : la génération d'images qui ne dédouble pas le pare-chocs en virage, et la mémoire de la carte par catégorie dans le panneau F9. Code lu dans leur dépôt, état `1151cd6` (0.7.7).
+
+### Génération d'images remise à zéro dans les virages (`LARP_FG_TURN_RESET`)
+
+- **Déjà chez nous** (larp 1.3.1) : le générateur MVFG (`mvfg.rs`, `mvfg.hlsl` identique au leur), `LARP_FRAME_GENERATOR=mvfg`, `LARP_FRAME_GENERATION=2x` à `6x`, la copie sans interface (`hudless.rs`, `LARP_FG_HUDLESS`, allumée par défaut quand une génération tourne). Leur `hudless.rs` diffère seulement par la tenue des textures (8 au lieu de 4, comptées par références) : non repris, sans effet sur l'image.
+- **Manquait** : la remise à zéro au virage. Reprise telle quelle de la PR [#27](https://github.com/cicicitroen/pascal-gtx10/pull/27) du pack d'origine (commit `20d9910`, par Ausbloke, non fusionnée), celle que pascalvodka porte (`dlssfg.rs`, `turned_too_far`). Quand l'axe avant de la caméra tourne de plus de N degrés entre deux vraies images, la génération repart de zéro : les images générées montrent la vraie image au lieu d'une image étirée. Vaut pour tous les générateurs (MVFG, FSR, DittoSR, DLSS) par le même drapeau `reset`.
+- **Coupée par défaut** (variable absente ou 0). Pour l'essayer : `LARP_FG_TURN_RESET=8` dans `config-gtx10.cmd` (la valeur de pascalvodka et de la PR), avec une génération d'images choisie dans F10. Le journal le dit au lancement (« reset when the camera turns more than 8 degrees »). Dans `RUNTIME_ONLY` : ne rend pas le cache des pipelines périmé.
+- **Non prouvé** : que ce soit elle qui supprime le pare-chocs dédoublé vu chez eux. 8° par vraie image, c'est 160°/s à 20 img/s : un virage serré ou un coup de souris, pas une courbe douce. Leur échelle de rendu (0,9) est aussi plus haute que la nôtre. À essayer en roulant, MVFG ×3 ou ×4, avec et sans la variable ; si le pare-chocs se dédouble encore dans les courbes, essayer 4 ou 5.
+- Pas compilé ni essayé au moment de l'écrire (le jeu tournait).
+
 ## larp 1.3.0 et 1.3.1-rc.3 : ce que le pack y gagnerait (lu le 10/12, rien de mesuré)
 
 Le pack est bâti sur larp 1.2.6-rc.1 (commit amont `6e1c82a2`). Depuis : 87 commits jusqu'à `v1.3.1-rc.3` (9/12, encore en test). Ce qui touche un joueur du pack :
