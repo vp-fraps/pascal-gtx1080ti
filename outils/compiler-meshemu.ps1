@@ -13,6 +13,8 @@ if (-not $dxc) { throw 'dxc.exe introuvable : installer le Windows SDK.' }
 # 1. d3d12.dll
 $out = Join-Path $Cible 'proxy'; New-Item -ItemType Directory -Force $out | Out-Null
 Copy-Item "$me\proxy\*" $out -Force
+# Sans ca, un echec de cl laissait l'ancien d3d12.dll en place et il partait dans le paquet sans erreur.
+Remove-Item "$out\d3d12.dll" -Force -ErrorAction SilentlyContinue
 Push-Location $out
 try {
   & $dxc -nologo -T vs_6_0 -E main nullvs.hlsl -Fo nullvs.dxil; if ($LASTEXITCODE) { throw 'dxc' }
