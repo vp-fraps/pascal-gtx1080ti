@@ -81,7 +81,11 @@ rem Panneau de performance (F9 le masque / le remet).
 set "LARP_PERF_OVERLAY=1"
 rem Coin du panneau : pas impose ici, pour qu'on le choisisse dans F10 > HUD et stats > Coin du panneau
 rem (en haut a gauche par defaut ; en haut a droite, il cachait l'argent du jeu).
-set "LARP_PERF_OVERLAY_COMPACT=1"
+rem Panneau court par defaut. GTX10_MEMOIRE=1 dans config-gtx10.cmd : il montre en plus la memoire de la carte par
+rem categorie (textures, geometrie, copies de la memoire du jeu, tas graphique...), une barre chacune, et le nombre
+rem de pipelines. Affichage seulement. (LARP_PERF_OVERLAY_COMPACT=0 pose dans config-gtx10.cmd fait de meme.)
+if "%GTX10_MEMOIRE%"=="1" set "LARP_PERF_OVERLAY_COMPACT=0"
+if not defined LARP_PERF_OVERLAY_COMPACT set "LARP_PERF_OVERLAY_COMPACT=1"
 rem En jeu, 2 threads de compilation : au-dela, le pilote des GTX 10 a plante (nvwgf2umx.dll).
 rem Pendant l'attente au menu (premier lancement), GTX10_THREADS_MENU (6 ; 2 si ce premier lancement plante).
 set "LARP_PRELOAD_THREADS=2"

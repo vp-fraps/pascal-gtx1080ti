@@ -51,7 +51,7 @@ const STALE: &str = "another build's, replaced at the next save";
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging, stall and crash diagnostics, the pack's
 /// switches read at run time, and this switch itself.
-const RUNTIME_ONLY: [&str; 39] = [
+const RUNTIME_ONLY: [&str; 40] = [
     "LARP_PRELOAD",
     "LARP_KEEP_GRAPHICS_PIPELINES",
     "LARP_KEEP_DRAWN_PIPELINES",
@@ -92,6 +92,8 @@ const RUNTIME_ONLY: [&str; 39] = [
     "LARP_AUDIO_LOCK",
     "LARP_FSR_CHECK",
     "LARP_FG_TURN_RESET",
+    // The panel's memory rows (the pack's GTX10_MEMOIRE), shown or not.
+    "LARP_PERF_OVERLAY_COMPACT",
 ];
 /// Nor do those with these prefixes.
 const RUNTIME_ONLY_PREFIXES: [&str; 2] = ["LARP_PRELOAD_", "LARP_LOG_"];
