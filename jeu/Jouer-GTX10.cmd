@@ -22,9 +22,11 @@ if not exist "%LARP_ROOT%\bin\larp.exe" ( echo bin\larp.exe introuvable / not fo
 if /i "%GTX10_LANGUE%"=="en" (
   echo First start: larp compiles about 60,000 pipelines for your card, counter at the top of the screen.
   echo This takes from 30 minutes to 2.5 hours, only once. Leave it alone, then press Enter at the profile screen.
+  echo If every start stays slow: NVIDIA Control Panel, Manage 3D settings, Shader Cache Size: 100 GB or Unlimited.
 ) else (
   echo Premier lancement : larp compile environ 60 000 pipelines pour ta carte, compteur en haut de l'ecran.
   echo Compte de 30 minutes a 2 h 30, une seule fois. Laisse faire, puis Entree a l'ecran des profils.
+  echo Si chaque demarrage reste long : panneau NVIDIA, Gerer les parametres 3D, Taille du cache du shader : 100 Go ou Illimitee.
 )
 
 rem Carte : une partie de son nom (GTX 10 par defaut ; "1080", "1070"... si deux cartes GTX 10).
@@ -61,7 +63,7 @@ rem Nettete de FSR (off, 0.1 a 1 ; 0.5 ici) : GTX10_NETTETE=0.2 dans config-gtx1
 if defined GTX10_NETTETE set "LARP_SHARPENING=%GTX10_NETTETE%"
 rem Runtime D3D12 : l'Agility SDK 1.620 du zip larp (bin\D3D12), indispensable sous Windows 10 (son runtime n'a pas les
 rem barrieres "enhanced"). Le plantage "a host command list did not close" qu'il donnait venait de meshemu (listes non
-rem accrochees : DispatchMesh partait au pilote), corrige dans le d3d12.dll du pack v1.1. LARP_AGILITY=0 reprend le
+rem accrochees : DispatchMesh partait au pilote), corrige dans le d3d12.dll du pack d'origine v1.1. LARP_AGILITY=0 reprend le
 rem runtime de Windows (Windows 11 seulement).
 set "LARP_AGILITY="
 rem Sans ray tracing materiel : chaque rayon rate (pas de taches arc-en-ciel).
@@ -84,30 +86,61 @@ set "LARP_PRELOAD_THREADS=2"
 set "LARP_PRELOAD_THREADS_MENU=%GTX10_THREADS_MENU%"
 rem Un pipeline mesh neuf ne fige plus l'image : l'objet apparait quelques images plus tard.
 set "LARP_ASYNC_MESH=20"
-rem Reglages mesures sur GTX 1080 Ti (campagnes du 10 au 11/12), allumes par defaut : ensemble +10 %% d'img/s.
-rem Ombres lointaines du soleil (2 cascades sur 4) sans les objets mesh : +6 a 8 %%, ombres plus courtes au loin.
-rem GTX10_OMBRES=off dans config-gtx10.cmd pour les garder (vide ou absent = far).
-if not defined GTX10_OMBRES set "GTX10_OMBRES=far"
-if /i "%GTX10_OMBRES%"=="off" set "GTX10_OMBRES="
-set "LARP_SKIP_SHADOW_MESH=%GTX10_OMBRES%"
-rem Ombres lointaines redessinees une image sur N seulement (2 ou 3), celles de l'image d'avant gardees entre deux.
-rem Coupe par defaut ; GTX10_OMBRES_RYTHME=2 dans config-gtx10.cmd ("3,keep=1" : a partir de la 2e cascade).
-rem LARP_SHADOW_FAR_EVERY pose directement dans config-gtx10.cmd reste valable (il n'est plus efface).
+rem === Reglages du pack v1.1, tous allumes par defaut (ceux d'une GTX 1080 Ti qui tourne) ===
+rem Pour en couper un : la ligne indiquee dans config-gtx10.cmd (supprimer la ligne pour revenir au defaut).
+rem Une ligne "set X=" vide ne coupe rien : elle rend le defaut. Mettre 0 (ou off, quand c'est dit).
+rem
+rem Ombres lointaines du soleil (2 cascades sur 4), comme F10 > Ombres lointaines :
+rem   GTX10_OMBRES=optimisees (defaut) : redessinees une image sur 3, gelees avec l'atlas entre deux ;
+rem   GTX10_OMBRES=far : allegees, sans les objets mesh ; GTX10_OMBRES=off : completes, a chaque image.
+rem Un choix fait dans F10 passe avant le lanceur (garde dans settings.ini) ; F10 > "defaut" rend la main au lanceur.
+rem En ville, si le gel ne reconnait pas l'image, les ombres sont dessinees en entier (pas de clignotement, pas de gain).
+if not defined GTX10_OMBRES set "GTX10_OMBRES=optimisees"
+if /i "%GTX10_OMBRES%"=="far" set "LARP_SKIP_SHADOW_MESH=far"
+if /i "%GTX10_OMBRES%"=="optimisees" if not defined LARP_SHADOW_FAR_EVERY if not defined GTX10_OMBRES_RYTHME set "LARP_SHADOW_FAR_EVERY=3"
+rem Rythme a la main, pour un essai : GTX10_OMBRES_RYTHME=2 ("3,keep=1" : a partir de la 2e cascade).
+rem LARP_SHADOW_FAR_EVERY pose directement dans config-gtx10.cmd reste valable.
 if defined GTX10_OMBRES_RYTHME set "LARP_SHADOW_FAR_EVERY=%GTX10_OMBRES_RYTHME%"
-rem Avec un rythme, le gel des ombres lointaines (7e version, valide en jeu le 11/12) suit l'atlas : sans lui elles clignotent.
-rem LARP_SHADOW_FAR_FREEZE=0 dans config-gtx10.cmd pour le couper. Le menu F10 > Ombres lointaines fait de meme, en direct.
+rem Avec un rythme, le gel (8e version) suit l'atlas : sans lui elles clignotent. LARP_SHADOW_FAR_FREEZE=0 pour le couper.
 if defined LARP_SHADOW_FAR_EVERY if not defined LARP_SHADOW_FAR_FREEZE set "LARP_SHADOW_FAR_FREEZE=1"
-rem NVIDIA Reflex coupe : +5 %%. LARP_REFLEX=on dans config-gtx10.cmd pour le remettre.
+rem
+rem NVIDIA Reflex coupe : +5 %%. Pour le remettre : LARP_REFLEX=on.
 if not defined LARP_REFLEX set "LARP_REFLEX=off"
-rem Une seule file de commandes pour la carte : +4 a 5 %%. LARP_ONE_QUEUE=0 dans config-gtx10.cmd pour revenir.
+rem Une seule file de commandes pour la carte : +4 a 5 %%. Pour revenir : LARP_ONE_QUEUE=0.
 if not defined LARP_ONE_QUEUE set "LARP_ONE_QUEUE=1"
-rem Repris d'autres projets, allumes par defaut, sans cout mesure (etude du 11/12) ; 0 dans config-gtx10.cmd pour couper.
-rem Tas de textures vides gardes (contre les pertes de la carte en longue partie, p99 54,5 au lieu de 58,5 ms).
-if not defined LARP_KEEP_EMPTY_HEAPS set "LARP_KEEP_EMPTY_HEAPS=1"
-rem Memoire du son tenue en RAM (~250 Mo) : moins de crepitements en longue partie.
+rem Shaders "corner" de meshemu alleges (bin\meshemu-corner-maj.ps1 les fait avant le lancement), image identique.
+rem Pour revenir aux shaders d'origine : MESHEMU_CORNER_SET=off.
+if not defined MESHEMU_CORNER_SET set "MESHEMU_CORNER_SET=lite"
+if /i "%MESHEMU_CORNER_SET%"=="off" set "MESHEMU_CORNER_SET="
+rem Memoire du son tenue en RAM (~250 Mo) : moins de crepitements en longue partie. Pour couper : LARP_AUDIO_LOCK=0.
 if not defined LARP_AUDIO_LOCK set "LARP_AUDIO_LOCK=1"
-rem Barrieres autour des listes de tuiles de l'eclairage (larp PR #4576) : plus de tuiles noires sur les aretes.
+rem
+rem Repris de VODKA, d'opex et de PR de larp (detail : docs\NOTES.md du depot). Cote processeur : gain non prouve
+rem sur GTX 1080 Ti (la carte y est le plafond), aucun plantage vu avec. En cas de plantage, couper d'abord
+rem LARP_DEFER_LISTS, puis les autres un par un.
+rem Listes de commandes traduites par des fils de larp (PR larp #3863). PREMIER SUSPECT si le jeu plante :
+rem combinaison neuve avec larp 1.3.1 (#4219). Pour couper : LARP_DEFER_LISTS=0.
+if not defined LARP_DEFER_LISTS set "LARP_DEFER_LISTS=1"
+rem Tas de textures vides gardes, contre les pertes de la carte en longue partie. Pour couper : LARP_KEEP_EMPTY_HEAPS=0.
+if not defined LARP_KEEP_EMPTY_HEAPS set "LARP_KEEP_EMPTY_HEAPS=1"
+rem Barrieres autour des listes de tuiles de l'eclairage (PR larp #4576) : plus de tuiles noires. Pour couper : LARP_TILES_BARRIER=0.
 if not defined LARP_TILES_BARRIER set "LARP_TILES_BARRIER=1"
+rem Verrous des tas de descripteurs repartis sur 1 024 au lieu de 64. Pour couper : LARP_DESCRIPTOR_STRIPES=0.
+if not defined LARP_DESCRIPTOR_STRIPES set "LARP_DESCRIPTOR_STRIPES=1"
+rem Textures retrouvees par un cache propre a chaque fil. Pour couper : LARP_TEXTURE_AT_CACHE=0.
+if not defined LARP_TEXTURE_AT_CACHE set "LARP_TEXTURE_AT_CACHE=1"
+rem Tas graphique alimente en 8 morceaux, hors verrou (PR larp #3859). Pour couper : LARP_OPT_FEED_UNLOCKED=0.
+if not defined LARP_OPT_FEED_UNLOCKED set "LARP_OPT_FEED_UNLOCKED=1"
+rem Copies de tampons deja cherchees retenues, liste par liste. Pour couper : LARP_COPY_MEMO=0.
+if not defined LARP_COPY_MEMO set "LARP_COPY_MEMO=1"
+rem Liaison d'un pipeline sous un seul verrou (PR larp #2416). Pour couper : LARP_ONE_LOCK_BIND=0.
+if not defined LARP_ONE_LOCK_BIND set "LARP_ONE_LOCK_BIND=1"
+rem Tampons de chaque dessin gardes d'un dessin a l'autre (PR larp #2606). Pour couper : LARP_SCRATCH_REUSE=0.
+if not defined LARP_SCRATCH_REUSE set "LARP_SCRATCH_REUSE=1"
+rem Memoire des mips regardee une fois par image (PR larp #3035). Pour couper : LARP_MIPS_TRIM_ONCE=0.
+if not defined LARP_MIPS_TRIM_ONCE set "LARP_MIPS_TRIM_ONCE=1"
+rem Attentes du jeu : 50 microsecondes de boucle avant de dormir. Pour couper : LARP_WAIT_SPIN_US=0.
+if not defined LARP_WAIT_SPIN_US set "LARP_WAIT_SPIN_US=50"
 if /i "%~1"=="precompile" set "LARP_PRELOAD=1"
 if /i "%~1"=="dred" set "LARP_D3D12_DRED=1"
 rem Lumiere indirecte de substitution (sans RT materiel, les interieurs seraient noirs). Reglages en direct dans
@@ -122,7 +155,8 @@ if not exist "%LARP_ROOT%\data\7952987A\settings.ini" (
   copy /y "%LARP_ROOT%\settings-gtx10.ini" "%LARP_ROOT%\data\7952987A\settings.ini" >nul
 )
 if not exist "%LARP_ROOT%\logs" mkdir "%LARP_ROOT%\logs"
-rem Paires mesh vues aux parties precedentes converties en voie rapide "corner" (quelques secondes).
+rem Paires mesh vues aux parties precedentes converties en voie rapide "corner", puis leurs shaders alleges
+rem (MESHEMU_CORNER_SET=lite) : quelques secondes, plusieurs minutes la premiere fois apres une mise a jour.
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%LARP_ROOT%\bin\meshemu-corner-maj.ps1"
 pushd "%LARP_ROOT%"
 powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$log = Join-Path $env:LARP_ROOT ('logs\larp-{0:yyyyMMdd-HHmmss}.log' -f (Get-Date)); Write-Host ('Log : ' + $log); & (Join-Path $env:LARP_ROOT 'bin\larp.exe') run $env:LARP_GAME_EXE --console series-s --execute 2>&1 | ForEach-Object -Begin { $w = New-Object IO.StreamWriter($log, $false, (New-Object Text.UTF8Encoding($false))); $w.AutoFlush = $true } -Process { $s = [string]$_; $w.WriteLine($s); $s } -End { $w.Close() }; exit $LASTEXITCODE"
@@ -196,10 +230,11 @@ if errorlevel 2 ( set "MANETTE=1" ) else ( set "MANETTE=0" )
   echo set "GTX10_CARTE=GTX 10"
   echo rem Threads de compilation au premier lancement : 2 si celui-ci plante / 2 if the first start crashes.
   echo set "GTX10_THREADS_MENU=6"
-  echo rem Ombres lointaines du soleil sans les objets mesh, +6 a 8 %% d'img/s ^(off pour les garder^) / far sun shadows without mesh objects, +6-8 %% fps ^(off to keep them^)
-  echo set "GTX10_OMBRES=far"
-  echo rem Ombres lointaines redessinees une image sur N, celles d'avant gardees entre deux / far shadows redrawn one frame in N, the last ones kept between: 2 or 3
-  echo set "GTX10_OMBRES_RYTHME="
+  echo rem Ombres lointaines : optimisees, far ^(allegees^) ou off ^(completes^) ; F10 passe avant / far shadows: optimisees, far ^(light^) or off ^(full^); F10 comes first
+  echo set "GTX10_OMBRES=optimisees"
+  echo rem Les autres reglages du pack sont allumes par Jouer-GTX10.cmd ; pour en couper un, ajouter ici la ligne donnee dans ses commentaires, par exemple :
+  echo rem The pack's other settings are on in Jouer-GTX10.cmd; to turn one off, add here the line given in its comments, for instance:
+  echo rem set "LARP_DEFER_LISTS=0"
 )
 echo %Q_FAIT%
 exit /b 0
